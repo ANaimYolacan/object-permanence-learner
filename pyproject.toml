@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "object-permanence-learner"
+version = "0.0.1"
+description = "Research code for learning to track objects through occlusion from visual observations."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "PyYAML>=6.0",
+    "torch>=2.2",
+    "opencv-python>=4.8",  # frame/video I/O (data.dataset.load_frame_cv2)
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+viz = ["matplotlib>=3.8"]
+
+[tool.setuptools.packages.find]
+# Two top-level packages: the ML library (src/object_permanence) and the
+# simulation layer (simulation/). They are deliberately separate roots.
+where = ["src", "."]
+include = ["object_permanence*", "simulation*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Lets tests run from a fresh checkout even before `pip install -e .`.
+pythonpath = ["src", "."]
+addopts = "-ra"

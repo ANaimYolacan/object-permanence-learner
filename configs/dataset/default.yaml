@@ -1,0 +1,9 @@
+# Dataset config: where sequences live and how they are read.
+name: synthetic_v0
+frames_root: data/raw/synthetic_v0
+annotations_root: data/annotations/synthetic_v0
+frame_name_format: "{index:06d}.png"
+# Ground-truth instance masks (optional; never model input).
+masks_root: data/annotations/synthetic_v0/masks
+mask_name_format: "{index:06d}.png"
+validate_annotations: true

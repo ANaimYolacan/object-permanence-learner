@@ -221,3 +221,25 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---------------------------------------------------------------------------
+# Object Permanence Learner: generated artefacts (never commit)
+# ---------------------------------------------------------------------------
+data/raw/*
+data/processed/*
+data/annotations/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+!data/annotations/.gitkeep
+experiments/**/runs/
+outputs/
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.blend
+*.blend1
+*.blend2
+*.mp4
+*.avi
+*.mov

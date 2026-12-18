@@ -1,0 +1,4 @@
+# Model config for the (not yet implemented) baseline.
+name: baseline
+seed: 0
+deterministic: false

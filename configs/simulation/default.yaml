@@ -1,0 +1,19 @@
+# Simulation config: how synthetic sequences are generated.
+# Values are initial placeholders for development, not tuned settings.
+backend: blender
+scenario: null          # no concrete scenario implemented yet
+seed: 0                 # base seed; per-sequence seeds are derived from it
+num_sequences: 4
+dataset_name: synthetic_v0
+frames_root: data/raw/synthetic_v0
+annotations_root: data/annotations/synthetic_v0
+
+sequence:
+  num_frames: 90
+  fps: 30
+  image_width: 256
+  image_height: 256
+
+scene:
+  num_objects: 1
+  num_containers: 3

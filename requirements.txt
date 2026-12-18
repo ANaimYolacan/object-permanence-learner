@@ -1,0 +1,3 @@
+# Dependencies are declared in pyproject.toml; this file only installs the
+# project (editable) with its development extras.
+-e .[dev]
