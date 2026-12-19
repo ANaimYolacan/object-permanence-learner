@@ -7,8 +7,10 @@ import pytest
 
 from object_permanence.data.annotations import (
     AnnotationError,
+    EntityInfo,
     ObjectState,
     OcclusionStatus,
+    ScreenState,
     SequenceAnnotation,
     load_annotation,
     save_annotation,
@@ -188,3 +190,72 @@ def test_v0_2_files_load_with_containment_unknown(annotation):
     loaded = SequenceAnnotation.from_dict(data)
     loaded.validate()
     assert not loaded.has_containment
+
+
+# --------------------------------------------------------------------------- #
+# Screens (0.4.0)
+# --------------------------------------------------------------------------- #
+def _with_screen(annotation):
+    """The fixture with a static screen that hides the ball instead of cup_a."""
+    state = ScreenState("screen", (0.3, 0.6), (0.0, -0.1, 0.1), (1.0, 0.0, 0.0, 0.0))
+    frames = tuple(
+        dataclasses.replace(
+            frame,
+            screens=(state,),
+            objects=tuple(
+                dataclasses.replace(o, occluder_id="screen", container_id=None)
+                if o.occluder_id
+                else o
+                for o in frame.objects
+            ),
+        )
+        for frame in annotation.frames
+    )
+    return dataclasses.replace(
+        annotation,
+        screens=(EntityInfo("screen", "board"),),
+        frames=frames,
+        mask_indices={**annotation.mask_indices, "screen": 4},
+    )
+
+
+def test_screen_round_trip_and_is_not_a_container(annotation):
+    with_screen = _with_screen(annotation)
+    with_screen.validate()
+    assert SequenceAnnotation.from_dict(with_screen.to_dict()) == with_screen
+    assert with_screen.screen_ids == ("screen",)
+    assert "screen" not in with_screen.container_ids
+    assert [e.entity_id for e in with_screen.entities] == ["ball", "cup_a", "cup_b", "screen"]
+
+
+def test_screen_cannot_hold_an_object(annotation):
+    with pytest.raises(AnnotationError, match="not a declared container"):
+        _with_ball_container(_with_screen(annotation), 2, "screen").validate()
+
+
+def test_screen_must_be_annotated_in_every_frame(annotation):
+    with_screen = _with_screen(annotation)
+    frames = (dataclasses.replace(with_screen.frames[0], screens=()), *with_screen.frames[1:])
+    with pytest.raises(AnnotationError, match="screen ids"):
+        dataclasses.replace(with_screen, frames=frames).validate()
+
+
+def test_screen_id_must_be_unique_and_pose_valid(annotation):
+    with_screen = _with_screen(annotation)
+    with pytest.raises(AnnotationError, match="unique"):
+        dataclasses.replace(with_screen, screens=(EntityInfo("cup_a", "board"),)).validate()
+    bad = dataclasses.replace(with_screen.frames[0].screens[0], orientation_world=(2.0, 0, 0, 0))
+    frames = (dataclasses.replace(with_screen.frames[0], screens=(bad,)), *with_screen.frames[1:])
+    with pytest.raises(AnnotationError, match="unit quaternion"):
+        dataclasses.replace(with_screen, frames=frames).validate()
+
+
+def test_v0_3_files_load_without_screens(annotation):
+    data = annotation.to_dict()
+    data["schema_version"] = "0.3.0"
+    del data["screens"]
+    for frame in data["frames"]:
+        del frame["screens"]
+    loaded = SequenceAnnotation.from_dict(data)
+    loaded.validate()
+    assert loaded.screens == () and loaded.frames == annotation.frames

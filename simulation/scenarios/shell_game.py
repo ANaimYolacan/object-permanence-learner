@@ -20,28 +20,13 @@ Every entity position is its geometric centre.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 from simulation.interface import SceneSpec
-from simulation.scenarios.base_scenario import Scenario
-
-Vec3 = tuple[float, float, float]
+from simulation.scenarios.base_scenario import Scenario, Vec3, int_range, smoothstep
 
 MAX_CONTAINERS = 6  # mask palette in simulation/blender/renderer.py supports 1 + 6 entities
-
-
-def _range(config: Mapping[str, Any], key: str) -> tuple[int, int]:
-    lo, hi = (int(v) for v in config[key])
-    if not 0 <= lo <= hi:
-        raise ValueError(f"scene.{key} must be [lo, hi] with 0 <= lo <= hi, got {config[key]}")
-    return lo, hi
-
-
-def smoothstep(u: float) -> float:
-    """Ease-in/out on [0, 1]."""
-    u = min(max(u, 0.0), 1.0)
-    return u * u * (3.0 - 2.0 * u)
 
 
 class ShellGameScenario(Scenario):
@@ -55,7 +40,7 @@ class ShellGameScenario(Scenario):
         rng = self.rng(seed)
 
         def draw(key: str) -> int:
-            lo, hi = _range(scene, key)
+            lo, hi = int_range(scene, key)
             return int(rng.integers(lo, hi + 1))
 
         n_cups = draw("num_containers")

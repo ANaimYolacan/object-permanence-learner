@@ -1,8 +1,18 @@
 """Scenario definitions: sample concrete SceneSpecs from configuration."""
 
 from simulation.scenarios.base_scenario import Scenario
+from simulation.scenarios.cup_screen import CupScreenScenario
+from simulation.scenarios.rolling_screen import RollingScreenScenario
 from simulation.scenarios.shell_game import ShellGameScenario
 
-SCENARIOS: dict[str, type[Scenario]] = {ShellGameScenario.name: ShellGameScenario}
+SCENARIOS: dict[str, type[Scenario]] = {
+    s.name: s for s in (ShellGameScenario, RollingScreenScenario, CupScreenScenario)
+}
 
-__all__ = ["SCENARIOS", "Scenario", "ShellGameScenario"]
+__all__ = [
+    "SCENARIOS",
+    "CupScreenScenario",
+    "RollingScreenScenario",
+    "Scenario",
+    "ShellGameScenario",
+]

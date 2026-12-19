@@ -17,6 +17,31 @@ import numpy as np
 from simulation.interface import SceneSpec
 
 
+Vec3 = tuple[float, float, float]
+
+
+def int_range(config: Mapping[str, Any], key: str) -> tuple[int, int]:
+    """Inclusive, non-negative integer range ``scene.<key>: [lo, hi]``."""
+    lo, hi = (int(v) for v in config[key])
+    if not 0 <= lo <= hi:
+        raise ValueError(f"scene.{key} must be [lo, hi] with 0 <= lo <= hi, got {config[key]}")
+    return lo, hi
+
+
+def float_range(config: Mapping[str, Any], key: str) -> tuple[float, float]:
+    """Range ``scene.<key>: [lo, hi]`` of real values (may be negative)."""
+    lo, hi = (float(v) for v in config[key])
+    if not lo <= hi:
+        raise ValueError(f"scene.{key} must be [lo, hi] with lo <= hi, got {config[key]}")
+    return lo, hi
+
+
+def smoothstep(u: float) -> float:
+    """Ease-in/out on [0, 1]."""
+    u = min(max(u, 0.0), 1.0)
+    return u * u * (3.0 - 2.0 * u)
+
+
 class Scenario(ABC):
     """Samples :class:`SceneSpec` instances from a simulation config."""
 
@@ -32,8 +57,8 @@ class Scenario(ABC):
     @staticmethod
     @abstractmethod
     def entities(spec: SceneSpec) -> list[dict[str, Any]]:
-        """Renderable entities: dicts with ``id``, ``kind`` ("object" or
-        "container"), ``shape``, ``color_rgb`` and shape dimensions."""
+        """Renderable entities: dicts with ``id``, ``kind`` ("object",
+        "container" or "screen"), ``shape``, ``color_rgb`` and shape dimensions."""
 
     @staticmethod
     @abstractmethod

@@ -27,6 +27,9 @@ from simulation.blender import renderer, scene_builder  # noqa: E402
 from simulation.blender.container_factory import create_container  # noqa: E402
 from simulation.blender.motion_generator import place_frame  # noqa: E402
 from simulation.blender.object_factory import create_object  # noqa: E402
+from simulation.blender.screen_factory import create_screen  # noqa: E402
+
+FACTORIES = {"object": create_object, "container": create_container, "screen": create_screen}
 
 
 def main(job_path: str) -> None:
@@ -38,8 +41,7 @@ def main(job_path: str) -> None:
     objects = {}
     for entity in job["entities"]:
         color = renderer.LABEL_COLORS[int(entity["label"])]
-        factory = create_object if entity["kind"] == "object" else create_container
-        objects[entity["id"]] = factory(entity, color)
+        objects[entity["id"]] = FACTORIES[entity["kind"]](entity, color)
 
     os.makedirs(job["frames_dir"], exist_ok=True)
     os.makedirs(job["masks_dir"], exist_ok=True)

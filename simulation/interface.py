@@ -41,6 +41,7 @@ class SceneSpec:
     num_objects: int
     num_containers: int
     parameters: dict[str, Any] = field(default_factory=dict)
+    num_screens: int = 0
 
     def __post_init__(self) -> None:
         if not self.sequence_id:
@@ -50,7 +51,7 @@ class SceneSpec:
                 raise ValueError(f"{name} must be positive")
         if self.fps <= 0:
             raise ValueError("fps must be positive")
-        if self.num_objects < 0 or self.num_containers < 0:
+        if min(self.num_objects, self.num_containers, self.num_screens) < 0:
             raise ValueError("entity counts must be non-negative")
 
     def to_dict(self) -> dict[str, Any]:

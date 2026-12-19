@@ -43,7 +43,7 @@ def draw_overlay(
 
     * Each object: ring at its GT image position, coloured by occlusion status
       (green visible, yellow partial, red fully occluded, magenta out of frame).
-    * Each container: small grey cross at its GT image position.
+    * Each container: small grey cross at its GT image position; each screen: grey square.
     * If ``mask`` and ``annotation`` are given, object mask pixels are tinted.
     """
     image = frame.copy()
@@ -58,6 +58,8 @@ def draw_overlay(
     h, w = image.shape[:2]
     for c in frame_annotation.containers:
         cv2.drawMarker(image, _px(c.position_image, w, h), (160, 160, 160), cv2.MARKER_CROSS, 8, 1)
+    for s in frame_annotation.screens:
+        cv2.drawMarker(image, _px(s.position_image, w, h), (160, 160, 160), cv2.MARKER_SQUARE, 8, 1)
     for o in frame_annotation.objects:
         color = STATUS_COLORS_RGB[o.occlusion]
         center = _px(o.position_image, w, h)

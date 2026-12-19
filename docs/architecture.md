@@ -2,7 +2,7 @@
 
 Status: the data foundation and the first synthetic data pipeline exist and are
 tested: the schema (with instance masks), datasets, the segmentation interface,
-the memory structure, metrics, and a Blender-rendered shell-game scenario. A
+the memory structure, metrics, and three Blender-rendered scenarios. A
 classical segmenter, a tracker and two hand-written baselines exist. No
 learned model or training loop exists yet. Nothing here demonstrates object permanence.
 
@@ -116,6 +116,7 @@ discarded and segments are re-indexed spatially, so mask ids do not leak identit
 * `scenarios/`: `Scenario` (`sample_spec`, `entities`, `trajectories`) and
   `ShellGameScenario`: one ball, identical cups, cover, random swaps (including
   decoys) along collision-free arcs, reveal. Rule: a covered ball slides with its cup.
+  `RollingScreenScenario` and `CupScreenScenario` add screens (see "Scenarios").
 * `ground_truth.py` (host): turns raw render measurements into a validated
   annotation. Occlusion comes from pixel counts (see below).
 * `blender/backend.py` (host, no `bpy`): writes a job JSON and runs
@@ -161,7 +162,7 @@ The segmenter, tracker and evaluation are NumPy/OpenCV and run on the CPU. The e
 scripts process sequences in parallel (`--workers`); results do not depend on it.
 
 ### `object_permanence.data`
-* `annotations.py`: GT schema v0.3.0 (incl. `mask_indices`, `container_id`), validation, JSON I/O.
+* `annotations.py`: GT schema v0.4.0 (incl. `mask_indices`, `container_id`, `screens`), validation, JSON I/O.
 * `dataset.py`: `SequenceDataset`, `RenderedSequenceDataset` (frames, JSON and
   optional masks), `Observation` / `Sample`, `entity_mask`. Mask loading checks
   that values are declared and that hidden objects have no visible pixels.
@@ -206,6 +207,34 @@ scripts process sequences in parallel (`--workers`); results do not depend on it
 * `config.py`: project-root discovery, `resolve_path`, YAML loading with overrides.
 * `parallel.py`: `map_parallel` (ordered multi-process map for per-sequence work).
 * `reproducibility.py`: `seed_everything`, `derive_seed`, `make_rng`, `environment_info`.
+
+## Scenarios
+
+One config per scenario in `configs/simulation/`. Motion is scripted, not simulated by
+a physics engine, and follows the same rules everywhere:
+
+1. Objects never vanish, teleport or pass through each other.
+2. A resting object stays put unless something moves it.
+3. A cup resting on the table carries its ball. A raised cup leaves it behind.
+4. A rolling ball keeps its speed and direction, also while hidden.
+5. Screens carry nothing. They only block the view.
+6. The target starts in plain view, and the video shows enough to infer where it went.
+
+| Scenario (config) | What happens | Right assumption while hidden |
+|---|---|---|
+| `shell_game` (`default.yaml`) | a cup covers the ball; cups swap | moves with its cup |
+| `rolling_screen` | the ball rolls behind a screen and out on the other side | keeps rolling |
+| `cup_screen` | a cup carries the ball behind a low screen, rises, and is put down empty elsewhere; the screen then slides away | moves with the cup, then stays where the cup was lifted |
+
+In both screen scenarios the sampler checks lines of sight and rejects a configuration in
+which the ball would not be hidden (or revealed) when it should be. Occlusion labels
+still come from rendered pixels only.
+
+Randomized so far: colours, positions, speeds and durations, screen size, directions.
+**Not** randomized yet: camera, lighting, ball and cup size, background; the screen
+scenarios have one ball and at most one cup. In `cup_screen` the cup always leaves empty,
+so a model could learn "a cup behind a screen loses its ball" without watching the lift.
+Before training, add sequences in which the cup comes out still holding the ball.
 
 ## Segmenter results
 
@@ -273,6 +302,32 @@ cup"), so it is an upper reference for this scenario, not evidence of learned ob
 permanence. `identity_switches` is 0 by construction here, because the baselines
 report a single object; it is not informative yet.
 
+### Screen scenarios
+
+Same baselines and parameters (version 2, not tuned on screens), scored on 50 sequences
+each (`seed=1000`, GPU; `rolling_screen_v0_test`: 3640 frames, 1444 hidden;
+`cup_screen_v0_test`: 8139 frames, 5645 hidden). Coverage 100%, no missing penalty.
+Hidden error in px / diagonal:
+
+| Baseline | Segments | `rolling_screen` | `cup_screen` |
+|---|---|---|---|
+| `LastSeen` | `ColorSegmenter` | 44.4 / 0.123 | 59.0 / 0.163 |
+| `FollowOccluder` | `ColorSegmenter` | 44.4 / 0.123 | 35.9 / 0.099 |
+| `LastSeen` | *oracle, diagnostic* | 44.4 / 0.123 | 59.0 / 0.163 |
+| `FollowOccluder` | *oracle, diagnostic* | 44.4 / 0.123 | 37.5 / 0.103 |
+
+* `rolling_screen`: the screen does not move, so following it equals staying put. In the
+  last hidden frame both are 78 px off on average (best case 48 px).
+* `cup_screen`, `FollowOccluder`: 10.7 px on hidden frames before the lift, 63.2 px once the
+  cup has left. It follows the empty cup. The 10.7 px (2.0 px in the shell game) probably comes
+  from the tracked centre shifting when only the cup's top shows above the screen; not verified.
+* Perfect masks do not help, so the errors come from the rules, not from segmentation.
+* Container choice is uninformative here: no container in `rolling_screen`, a single one
+  in `cup_screen` (100% at a chance level of 100%).
+* `ColorSegmenter` on these sets (IoU >= 0.5): screens detected 100%, balls 98.1% / 98.6%, cups 97.0%.
+
+These sets have now been seen. Use a fresh seed to score anything tuned on them.
+
 ## Position-error definition
 
 Defined once in `evaluation/metrics.py` and used everywhere:
@@ -317,9 +372,8 @@ Defined once in `evaluation/metrics.py` and used everywhere:
 
 ## Open decisions
 
-1. **Scenario diversity:** in every current sequence the hidden ball is inside a
-   cup, so a model could learn "hidden means contained". Needed: objects behind a
-   static screen, cups lifted and moved away, decoy objects.
+1. **Scenario diversity:** still needed: a resting object behind a moving screen, a cup
+   that leaves a screen with its ball, several balls, varied cup counts, camera and lighting.
 2. **Output head:** single point vs heatmap (never container-specific, see above).
 3. **Next segmenter:** which learned or pretrained segmenter follows
    `ColorSegmenter` once backgrounds get cluttered.

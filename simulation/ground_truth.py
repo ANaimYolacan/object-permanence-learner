@@ -33,6 +33,7 @@ from object_permanence.data.annotations import (
     FrameAnnotation,
     ObjectState,
     OcclusionStatus,
+    ScreenState,
     SequenceAnnotation,
 )
 from simulation.interface import SceneSpec
@@ -141,7 +142,7 @@ def build_annotation(
     container_entities = [e for e in entities if e["kind"] == "container"]
     frames = []
     for t, measured in enumerate(frames_raw):
-        objects, containers = [], []
+        objects, containers, screens = [], [], []
         for entity in entities:
             m = measured[entity["id"]]
             if entity["kind"] == "object":
@@ -166,6 +167,15 @@ def build_annotation(
                         container_id=find_container(m["world"], container_entities, measured),
                     )
                 )
+            elif entity["kind"] == "screen":
+                screens.append(
+                    ScreenState(
+                        screen_id=entity["id"],
+                        position_image=tuple(m["image"]),
+                        position_world=tuple(m["world"]),
+                        orientation_world=tuple(m["quat"]),
+                    )
+                )
             else:
                 containers.append(
                     ContainerState(
@@ -175,7 +185,9 @@ def build_annotation(
                         orientation_world=tuple(m["quat"]),
                     )
                 )
-        frames.append(FrameAnnotation(t, t / spec.fps, tuple(objects), tuple(containers)))
+        frames.append(
+            FrameAnnotation(t, t / spec.fps, tuple(objects), tuple(containers), tuple(screens))
+        )
 
     annotation = SequenceAnnotation(
         sequence_id=spec.sequence_id,
@@ -184,6 +196,7 @@ def build_annotation(
         image_height=spec.image_height,
         objects=tuple(_entity_info(e) for e in entities if e["kind"] == "object"),
         containers=tuple(_entity_info(e) for e in entities if e["kind"] == "container"),
+        screens=tuple(_entity_info(e) for e in entities if e["kind"] == "screen"),
         frames=tuple(frames),
         metadata={"seed": spec.seed, "scene_spec": spec.to_dict(), **(metadata or {})},
         mask_indices={e["id"]: int(e["label"]) for e in entities},

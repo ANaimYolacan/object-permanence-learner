@@ -1,4 +1,4 @@
-# Dataset format (schema version 0.3.0)
+# Dataset format (schema version 0.4.0)
 
 Implementation: `src/object_permanence/data/annotations.py` (schema, validation)
 and `src/object_permanence/data/dataset.py` (loading).
@@ -33,13 +33,14 @@ data/processed/<dataset_name>/...                     # derived/cached data (sam
 
 ```json
 {
-  "schema_version": "0.3.0",
+  "schema_version": "0.4.0",
   "sequence_id": "seq_000000",
   "fps": 30.0,
   "image_width": 256,
   "image_height": 256,
   "objects":    [{"entity_id": "ball",  "category": "sphere", "attributes": {"color_rgb": [1, 0, 0]}}],
   "containers": [{"entity_id": "cup_a", "category": "cup",    "attributes": {}}],
+  "screens":    [{"entity_id": "screen", "category": "board", "attributes": {}}],
   "frames": [
     {
       "frame_index": 0,
@@ -58,10 +59,16 @@ data/processed/<dataset_name>/...                     # derived/cached data (sam
         "position_image": [0.30, 0.55],
         "position_world": [0.30, 0.00, 0.10],
         "orientation_world": [1, 0, 0, 0]
+      }],
+      "screens": [{
+        "screen_id": "screen",
+        "position_image": [0.70, 0.55],
+        "position_world": [0.20, -0.10, 0.13],
+        "orientation_world": [1, 0, 0, 0]
       }]
     }
   ],
-  "mask_indices": {"ball": 1, "cup_a": 2},
+  "mask_indices": {"ball": 1, "cup_a": 2, "screen": 3},
   "has_containment": true,
   "metadata": {"seed": 123, "scenario": "...", "generator": "..."}
 }
@@ -96,12 +103,20 @@ necessarily the container holding it.
   or missing, `null` means **unknown**, and container metrics skip the sequence.
 * It is ground truth for evaluation, never model input.
 
+## Screens (since 0.4.0, optional)
+
+A screen is an entity that **only blocks the view**. It never holds or carries an
+object, so it can be an `occluder_id` but never a `container_id`, and it is not a
+candidate in container-choice metrics. Screens may move. `screens` is empty or
+missing when a sequence has none. The generated shape is an upright `board` with
+attributes `width` (x), `height` (z) and `thickness` (y) in metres.
+
 ## Instance masks (since 0.2.0, optional)
 
 * One single-channel PNG per frame (8- or 16-bit, loaded as `uint16`), named with
   `mask_name_format` (default `{index:06d}.png`), same size as the frames.
 * Pixel value `0` = background. Value `v` = the entity whose `mask_indices` entry is `v`.
-  `mask_indices` covers objects and containers. Values must be unique and in `[1, 65535]`.
+  `mask_indices` covers objects, containers and screens. Values must be unique and in `[1, 65535]`.
 * Masks are **modal**: they contain only *visible* pixels. A fully occluded or
   out-of-frame object has no pixels. Loading checks this against `occlusion`,
   and rejects mask values that are not declared.
@@ -112,16 +127,16 @@ necessarily the container holding it.
 ## Validation rules (`SequenceAnnotation.validate()`)
 
 * Major schema version matches. `fps`, `image_width` and `image_height` are positive.
-* Entity ids are unique across objects **and** containers (they share a namespace for `occluder_id`).
+* Entity ids are unique across objects, containers **and** screens (they share a namespace for `occluder_id`).
 * `frame_index` runs 0..T-1 in order. Timestamps are finite and strictly increasing.
-* **Every declared object and container appears in every frame**, including
+* **Every declared object, container and screen appears in every frame**, including
   while hidden. This is the ground truth that object permanence is evaluated against.
 * All positions are finite. Visible objects have `position_image` in `[0,1]`.
 * `occluder_id` is required for `partially_occluded`/`fully_occluded` and must not be set
   otherwise. It must name another known entity.
 * `visible_fraction`, if given, is in `[0,1]` and is `0` for hidden objects.
 * `container_id`, if set, names a declared container and requires `has_containment`.
-* Container orientations are unit quaternions (tolerance 1e-3).
+* Container and screen orientations are unit quaternions (tolerance 1e-3).
 * `mask_indices` keys are known entity ids. Values are unique, and `0` is reserved for background.
 
 ## What is model input
@@ -142,3 +157,4 @@ different major version.
   still load and are treated as having no masks.
 * 0.3.0: added optional `container_id` and `has_containment`. Older files still
   load, with containment unknown.
+* 0.4.0: added optional `screens`. Older files still load, without screens.

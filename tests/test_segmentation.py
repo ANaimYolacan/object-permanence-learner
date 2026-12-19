@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import numpy as np
 import pytest
 
+from object_permanence.data.annotations import EntityInfo
 from object_permanence.evaluation import (
     SegmentationEvaluator,
     mask_iou,
@@ -166,3 +168,16 @@ def test_segmentation_evaluator_merge_equals_single_run(annotation):
     assert parts[0].compute() == whole.compute() and parts[0].num_frames == 2
     with pytest.raises(ValueError, match="thresholds"):
         whole.merge(SegmentationEvaluator(iou_threshold=0.75))
+
+
+def test_segmentation_evaluator_scores_screens(annotation):
+    # Screens have masks too; an undeclared category used to be a KeyError.
+    with_screen = dataclasses.replace(
+        annotation,
+        screens=(EntityInfo("screen", "board"),),
+        mask_indices={**annotation.mask_indices, "screen": 4},
+    )
+    gt = np.where(_gt_frame() == 3, 4, _gt_frame())
+    evaluator = SegmentationEvaluator()
+    evaluator.update(segments_from_label_map(gt, 0), gt, with_screen)
+    assert evaluator.compute()["board"].detection_rate == 1.0

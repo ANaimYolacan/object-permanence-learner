@@ -6,7 +6,7 @@ Usage:
 
 Ball ring colour = occlusion status (green visible, yellow partial, red fully
 occluded, magenta out of frame); cyan tint = ball mask pixels; grey crosses =
-cup centres. Output goes under outputs/ (git-ignored).
+cup centres; grey squares = screen centres. Output goes under outputs/ (git-ignored).
 """
 
 from __future__ import annotations

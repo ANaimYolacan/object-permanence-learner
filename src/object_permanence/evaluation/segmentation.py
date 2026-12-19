@@ -104,7 +104,7 @@ class SegmentationEvaluator:
         self, segments: list[Segment], gt_mask: np.ndarray, annotation: SequenceAnnotation
     ) -> None:
         """Add one frame. ``gt_mask`` is the (H, W) instance mask of that frame."""
-        category = {e.entity_id: e.category for e in (*annotation.objects, *annotation.containers)}
+        category = {e.entity_id: e.category for e in annotation.entities}
         by_id = {s.segment_id: s for s in segments}
         matches = match_segments_to_entities(segments, gt_mask, annotation)
         used = [m.segment_id for m in matches if m.segment_id is not None]

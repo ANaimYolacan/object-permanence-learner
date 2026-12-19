@@ -32,7 +32,8 @@ from typing import Any
 
 # 0.2.0: optional instance masks (mask_indices)
 # 0.3.0: optional containment (container_id, has_containment)
-SCHEMA_VERSION = "0.3.0"
+# 0.4.0: optional screens
+SCHEMA_VERSION = "0.4.0"
 
 Vec2 = tuple[float, float]
 Vec3 = tuple[float, float, float]
@@ -67,7 +68,7 @@ class OcclusionStatus(StrEnum):
 
 @dataclass(frozen=True)
 class EntityInfo:
-    """Static, per-sequence description of an object or container.
+    """Static, per-sequence description of an object, container or screen.
 
     ``attributes`` holds free-form, JSON-serializable properties such as
     ``{"color_rgb": [0.9, 0.1, 0.1], "size": 0.05}``; they are used to slice
@@ -114,6 +115,20 @@ class ContainerState:
 
 
 @dataclass(frozen=True)
+class ScreenState:
+    """Ground-truth state of one screen in one frame.
+
+    A screen only blocks the view: it never holds or carries an object, so it
+    can be an ``occluder_id`` but never a ``container_id``.
+    """
+
+    screen_id: str
+    position_image: Vec2
+    position_world: Vec3
+    orientation_world: Quat
+
+
+@dataclass(frozen=True)
 class FrameAnnotation:
     """All entity states for a single frame."""
 
@@ -121,6 +136,7 @@ class FrameAnnotation:
     timestamp: float
     objects: tuple[ObjectState, ...]
     containers: tuple[ContainerState, ...]
+    screens: tuple[ScreenState, ...] = ()
 
     def object_state(self, object_id: str) -> ObjectState:
         for state in self.objects:
@@ -153,6 +169,7 @@ class SequenceAnnotation:
     mask_indices: dict[str, int] = field(default_factory=dict)
     has_containment: bool = False
     schema_version: str = SCHEMA_VERSION
+    screens: tuple[EntityInfo, ...] = ()
 
     @property
     def has_masks(self) -> bool:
@@ -169,6 +186,15 @@ class SequenceAnnotation:
     @property
     def container_ids(self) -> tuple[str, ...]:
         return tuple(c.entity_id for c in self.containers)
+
+    @property
+    def screen_ids(self) -> tuple[str, ...]:
+        return tuple(s.entity_id for s in self.screens)
+
+    @property
+    def entities(self) -> tuple[EntityInfo, ...]:
+        """All declared entities: objects, containers and screens."""
+        return (*self.objects, *self.containers, *self.screens)
 
     # ------------------------------------------------------------------ #
     # Validation
@@ -195,6 +221,7 @@ class SequenceAnnotation:
             "image_height": self.image_height,
             "objects": [_entity_to_dict(e) for e in self.objects],
             "containers": [_entity_to_dict(e) for e in self.containers],
+            "screens": [_entity_to_dict(e) for e in self.screens],
             "frames": [_frame_to_dict(f) for f in self.frames],
             "mask_indices": self.mask_indices,
             "has_containment": self.has_containment,
@@ -212,6 +239,8 @@ class SequenceAnnotation:
                 image_height=int(data["image_height"]),
                 objects=tuple(_entity_from_dict(e) for e in data["objects"]),
                 containers=tuple(_entity_from_dict(e) for e in data["containers"]),
+                # Absent before 0.4.0: no screens.
+                screens=tuple(_entity_from_dict(e) for e in data.get("screens", ())),
                 frames=tuple(_frame_from_dict(f) for f in data["frames"]),
                 metadata=dict(data.get("metadata", {})),
                 # Absent in 0.1.x files: no masks.
@@ -277,6 +306,15 @@ def _frame_to_dict(f: FrameAnnotation) -> dict[str, Any]:
             }
             for c in f.containers
         ],
+        "screens": [
+            {
+                "screen_id": s.screen_id,
+                "position_image": list(s.position_image),
+                "position_world": list(s.position_world),
+                "orientation_world": list(s.orientation_world),
+            }
+            for s in f.screens
+        ],
     }
 
 
@@ -311,7 +349,18 @@ def _frame_from_dict(d: dict[str, Any]) -> FrameAnnotation:
         )
         for c in d["containers"]
     )
-    return FrameAnnotation(int(d["frame_index"]), float(d["timestamp"]), objects, containers)
+    screens = tuple(
+        ScreenState(
+            screen_id=str(s["screen_id"]),
+            position_image=_floats(s["position_image"], 2, "position_image"),  # type: ignore[arg-type]
+            position_world=_floats(s["position_world"], 3, "position_world"),  # type: ignore[arg-type]
+            orientation_world=_floats(s["orientation_world"], 4, "orientation_world"),  # type: ignore[arg-type]
+        )
+        for s in d.get("screens", ())
+    )
+    return FrameAnnotation(
+        int(d["frame_index"]), float(d["timestamp"]), objects, containers, screens
+    )
 
 
 def _all_finite(values: Iterable[float]) -> bool:
@@ -332,9 +381,10 @@ def _validation_errors(a: SequenceAnnotation) -> Iterable[str]:
 
     object_ids = a.object_ids
     container_ids = a.container_ids
-    all_ids = object_ids + container_ids
+    screen_ids = a.screen_ids
+    all_ids = object_ids + container_ids + screen_ids
     if len(set(all_ids)) != len(all_ids):
-        yield "entity ids must be unique across objects and containers"
+        yield "entity ids must be unique across objects, containers and screens"
     known = set(all_ids)
 
     if a.mask_indices:
@@ -363,6 +413,9 @@ def _validation_errors(a: SequenceAnnotation) -> Iterable[str]:
         frame_container_ids = [c.container_id for c in frame.containers]
         if sorted(frame_container_ids) != sorted(container_ids):
             yield f"{where}: container ids {frame_container_ids} != declared {list(container_ids)}"
+        frame_screen_ids = [s.screen_id for s in frame.screens]
+        if sorted(frame_screen_ids) != sorted(screen_ids):
+            yield f"{where}: screen ids {frame_screen_ids} != declared {list(screen_ids)}"
 
         for o in frame.objects:
             ow = f"{where}, object {o.object_id!r}"
@@ -389,9 +442,10 @@ def _validation_errors(a: SequenceAnnotation) -> Iterable[str]:
                 elif not o.is_visible and vf != 0.0:
                     yield f"{ow}: hidden object must have visible_fraction 0"
 
-        for c in frame.containers:
-            cw = f"{where}, container {c.container_id!r}"
-            if not _all_finite((*c.position_image, *c.position_world, *c.orientation_world)):
-                yield f"{cw}: values must be finite"
-            elif abs(math.sqrt(sum(q * q for q in c.orientation_world)) - 1.0) > 1e-3:
-                yield f"{cw}: orientation_world must be a unit quaternion"
+        posed = [(f"container {c.container_id!r}", c) for c in frame.containers]
+        posed += [(f"screen {s.screen_id!r}", s) for s in frame.screens]
+        for label, p in posed:
+            if not _all_finite((*p.position_image, *p.position_world, *p.orientation_world)):
+                yield f"{where}, {label}: values must be finite"
+            elif abs(math.sqrt(sum(q * q for q in p.orientation_world)) - 1.0) > 1e-3:
+                yield f"{where}, {label}: orientation_world must be a unit quaternion"
