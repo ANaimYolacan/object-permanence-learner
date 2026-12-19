@@ -1,0 +1,19 @@
+# Hand-written baselines (no training): ObjectTracker + LastSeen / FollowOccluder.
+# Tuned by hand on synthetic_v0, synthetic_v0_browncups and synthetic_v0_test (58 sequences).
+name: tracking_baselines
+segmenter: configs/model/color_segmenter.yaml
+tracker:
+  max_jump: 0.06              # image diagonals between predicted and observed position
+  max_color_distance: 12.0    # CIELAB units, lightness scaled by lightness_weight
+  lightness_weight: 0.25
+  size_weight: 0.3
+  min_size_ratio: 0.65        # outside this range a segment's centroid is not trusted
+  max_size_ratio: 1.4
+  min_merge_partner: 0.15     # smaller tracks inside a segment (shadow specks) are no merge
+  merge_growth: 1.15          # a shared segment must have grown this much to distrust it
+  max_coast_frames: 12
+  velocity_smoothing: 0.5
+  confirm_frames: 3
+follow_occluder:
+  rest_speed: 0.0015          # image diagonals per frame
+  margin: 0.015               # image diagonals

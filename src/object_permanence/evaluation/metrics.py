@@ -22,8 +22,12 @@ Position-error definitions (used everywhere in the project):
   through coverage; optionally a configurable penalty (in diagonal units) is
   charged for each one.
 
-Implemented: position error (pixel / diagonal, per occlusion subset), identity
-switches. Planned (not yet implemented): tracking accuracy, re-identification
+Container choice is *derived from the predicted position* (nearest container),
+never predicted separately: models have no container-specific output, so the
+same model can be scored on scenes without containers.
+
+Implemented: position error (pixel / diagonal, per occlusion subset), container
+choice, identity switches. Planned (not yet implemented): tracking accuracy, re-identification
 accuracy, confidence calibration, generalization breakdowns.
 """
 
@@ -40,6 +44,9 @@ from object_permanence.data.annotations import OcclusionStatus
 
 NO_TRACK = -1
 """Value in ``pred_track_ids`` meaning "no prediction associated"."""
+
+NO_CONTAINER = -1
+"""Value in ``gt_container_index`` meaning "object is in no container"."""
 
 OCCLUSION_CODES: dict[OcclusionStatus, int] = {
     OcclusionStatus.VISIBLE: 0,
@@ -63,6 +70,11 @@ SUBSETS: tuple[str, ...] = get_args(Subset)
 Unit = Literal["pixel", "diagonal"]
 UNITS: tuple[str, ...] = get_args(Unit)
 
+ContainerScope = Literal["hidden", "reveal"]
+CONTAINER_SCOPES: tuple[str, ...] = get_args(ContainerScope)
+"""``hidden``: every frame where the object is in a container with no visible
+pixels. ``reveal``: only the last such frame before each reappearance."""
+
 
 @dataclass(frozen=True)
 class AlignedSequence:
@@ -79,6 +91,10 @@ class AlignedSequence:
         pred_valid: (T, N) bool, whether a prediction is associated.
         pred_track_ids: (T, N) int, associated track id or ``NO_TRACK``.
         pred_confidence: (T, N) float in [0, 1] (NaN where none).
+        gt_container_positions: (T, C, 2) container centres, or None if
+            containment is not annotated for this sequence.
+        gt_container_index: (T, N) int, index into C of the container holding
+            the object or ``NO_CONTAINER``; None if not annotated.
     """
 
     sequence_id: str
@@ -90,6 +106,8 @@ class AlignedSequence:
     pred_valid: np.ndarray
     pred_track_ids: np.ndarray
     pred_confidence: np.ndarray
+    gt_container_positions: np.ndarray | None = None
+    gt_container_index: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if self.image_width <= 0 or self.image_height <= 0:
@@ -114,6 +132,20 @@ class AlignedSequence:
             raise ValueError("pred_valid must be a boolean array")
         if not np.isfinite(self.pred_positions[self.pred_valid]).all():
             raise ValueError("pred_positions must be finite where pred_valid is True")
+        self._check_containers(t, n)
+
+    def _check_containers(self, t: int, n: int) -> None:
+        positions, index = self.gt_container_positions, self.gt_container_index
+        if (positions is None) != (index is None):
+            raise ValueError("gt_container_positions and gt_container_index go together")
+        if positions is None or index is None:
+            return
+        if positions.ndim != 3 or positions.shape[0] != t or positions.shape[2] != 2:
+            raise ValueError(f"gt_container_positions has shape {positions.shape}, expected ({t}, C, 2)")
+        if index.shape != (t, n):
+            raise ValueError(f"gt_container_index has shape {index.shape}, expected {(t, n)}")
+        if ((index < NO_CONTAINER) | (index >= positions.shape[1])).any():
+            raise ValueError("gt_container_index out of range")
 
     @property
     def num_frames(self) -> int:
@@ -278,6 +310,104 @@ class PositionError(Metric):
                 "missing_penalty": self.missing_penalty,
             },
         )
+
+
+class ContainerChoice(Metric):
+    """Accuracy of "which container holds the object?", read off the position.
+
+    The chosen container is the one whose ground-truth projected centre is
+    nearest (in pixels) to the predicted position. Only entries where the
+    object is hidden *and* inside a container are scored, so objects hidden by
+    e.g. a static screen do not count for or against a model. Sequences without
+    containment annotations contribute nothing and are counted in
+    ``details["num_sequences_skipped"]``.
+
+    An exact tie with another container counts as wrong, so a prediction midway
+    between two cups gets no credit that depends on container order.
+
+    ``value`` is the accuracy over *predicted* entries and must be read with
+    ``coverage``. ``details["accuracy_missing_as_wrong"]`` is the accuracy over
+    all expected entries. ``details["chance_level"]`` is the expected accuracy
+    of picking a container uniformly at random: an accuracy is only meaningful
+    relative to it (with a single container it is 1).
+
+    Args:
+        scope: See :data:`CONTAINER_SCOPES`. A hiding period that lasts until
+            the end of the video has no reveal and is not scored by ``reveal``.
+    """
+
+    def __init__(self, scope: ContainerScope = "hidden") -> None:
+        if scope not in CONTAINER_SCOPES:
+            raise ValueError(f"Unknown scope {scope!r}; expected one of {CONTAINER_SCOPES}")
+        self.scope: ContainerScope = scope
+        self.reset()
+
+    @property
+    def name(self) -> str:
+        return f"container_choice/{self.scope}"
+
+    def reset(self) -> None:
+        self._num_correct = 0
+        self._num_predicted = 0
+        self._num_expected = 0
+        self._sum_chance = 0.0
+        self._num_skipped = 0
+
+    def update(self, sequence: AlignedSequence) -> None:
+        centres, index = sequence.gt_container_positions, sequence.gt_container_index
+        if centres is None or index is None:
+            self._num_skipped += 1
+            return
+        expected = (index != NO_CONTAINER) & ~sequence.gt_visible
+        if self.scope == "reveal":
+            expected &= _last_before_reappearance(expected, sequence.gt_visible)
+
+        scale = np.array([sequence.image_width, sequence.image_height], dtype=np.float64)
+        for t, n in np.argwhere(expected):
+            self._num_expected += 1
+            self._sum_chance += 1.0 / centres.shape[1]
+            if not sequence.pred_valid[t, n]:
+                continue
+            self._num_predicted += 1
+            offsets = (centres[t] - sequence.pred_positions[t, n]) * scale
+            distances = np.hypot(offsets[:, 0], offsets[:, 1])
+            others = np.delete(distances, index[t, n])
+            self._num_correct += int((distances[index[t, n]] < others).all())
+
+    def compute(self) -> MetricResult:
+        def ratio(numerator: float, denominator: int) -> float:
+            return numerator / denominator if denominator else float("nan")
+
+        return MetricResult(
+            name=self.name,
+            value=ratio(self._num_correct, self._num_predicted),
+            count=self._num_predicted,
+            coverage=ratio(self._num_predicted, self._num_expected),
+            details={
+                "scope": self.scope,
+                "num_expected": self._num_expected,
+                "num_predicted": self._num_predicted,
+                "num_correct": self._num_correct,
+                "accuracy_missing_as_wrong": ratio(self._num_correct, self._num_expected),
+                "chance_level": ratio(self._sum_chance, self._num_expected),
+                "num_sequences_skipped": self._num_skipped,
+            },
+        )
+
+
+def _last_before_reappearance(candidates: np.ndarray, visible: np.ndarray) -> np.ndarray:
+    """(T, N) mask of the last candidate in each hidden period that ends in view."""
+    result = np.zeros_like(candidates)
+    for n in range(candidates.shape[1]):
+        last: int | None = None
+        for t in range(candidates.shape[0]):
+            if visible[t, n]:
+                if last is not None:
+                    result[last, n] = True
+                last = None
+            elif candidates[t, n]:
+                last = t
+    return result
 
 
 class IdentitySwitches(Metric):

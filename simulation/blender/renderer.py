@@ -2,7 +2,7 @@
 
 Three renders per frame:
 
-1. RGB frame: Cycles (CPU, fixed seed), written as PNG. This is model input.
+1. RGB frame: Cycles (configurable device, fixed seed), written as PNG. This is model input.
 2. Instance labels: Workbench, flat shading, per-object flat colours, no
    anti-aliasing or dithering, decoded to integer labels and written as an
    8-bit PNG mask (0 = background). Only visible pixels: a modal mask.
@@ -45,9 +45,36 @@ _PALETTE = np.array([LABEL_COLORS[k] for k in sorted(LABEL_COLORS)], dtype=np.fl
 _MAX_DECODE_DISTANCE = 0.02  # tolerance for 8-bit quantisation only
 
 
-def configure_cycles(scene: bpy.types.Scene, samples: int, seed: int) -> None:
+def select_device(scene: bpy.types.Scene, device: str) -> str:
+    """Render Cycles on ``device`` ("CPU", "OPTIX" or "CUDA"); return its name.
+
+    Fails if a requested GPU is missing instead of falling back to the CPU:
+    devices give slightly different pixels, so a silent switch would mix them
+    within a dataset.
+    """
+    if device == "CPU":
+        scene.cycles.device = "CPU"
+        return "CPU"
+    preferences = bpy.context.preferences.addons["cycles"].preferences
+    preferences.compute_device_type = device
+    preferences.refresh_devices()
+    names = []
+    for candidate in preferences.devices:
+        candidate.use = candidate.type == device  # exactly one kind: never CPU + GPU
+        if candidate.use:
+            names.append(candidate.name)
+    if not names:
+        raise RuntimeError(f"no {device} device found; set render.device to CPU to render without a GPU")
+    scene.cycles.device = "GPU"
+    return ", ".join(names)
+
+
+def configure_cycles(scene: bpy.types.Scene, samples: int, seed: int, device: str) -> str:
+    """Set up the RGB pass; returns the name of the device in use."""
     scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
+    device_name = select_device(scene, device)
+    # Keep the scene loaded between frames; only object positions change.
+    scene.render.use_persistent_data = True
     scene.cycles.samples = int(samples)
     scene.cycles.seed = int(seed) % 2**31
     scene.cycles.use_adaptive_sampling = False
@@ -55,6 +82,7 @@ def configure_cycles(scene: bpy.types.Scene, samples: int, seed: int) -> None:
     scene.view_settings.view_transform = "AgX"
     scene.render.dither_intensity = 1.0
     _png_rgb(scene)
+    return device_name
 
 
 def configure_workbench(scene: bpy.types.Scene) -> None:

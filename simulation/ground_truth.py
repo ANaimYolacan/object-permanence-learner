@@ -15,10 +15,15 @@ No thresholds: equality on exact (non-anti-aliased) pixel counts. Truncation
 at the image border is not occlusion (an object half outside the image but
 otherwise unobstructed is ``visible``). The occluder is the entity covering
 most of the object's hidden pixels.
+
+Containment is physical, not visual: it uses only 3D poses and container
+dimensions, never pixels, the scenario name or the script's event list, so the
+same rule applies to any scenario (see :func:`find_container`).
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -51,6 +56,59 @@ def classify_visibility(visible_px: int, amodal_px: int) -> OcclusionStatus:
     return OcclusionStatus.PARTIALLY_OCCLUDED
 
 
+def _to_local(
+    point: Sequence[float], origin: Sequence[float], quat: Sequence[float]
+) -> tuple[float, float, float]:
+    """Express a world point in the frame at ``origin`` with rotation ``quat`` (w, x, y, z)."""
+    w, qx, qy, qz = quat
+    x, y, z = (p - o for p, o in zip(point, origin, strict=True))
+    # Rotation matrix of the unit quaternion, transposed (world -> local).
+    return (
+        (1 - 2 * (qy * qy + qz * qz)) * x + 2 * (qx * qy + w * qz) * y + 2 * (qx * qz - w * qy) * z,
+        2 * (qx * qy - w * qz) * x + (1 - 2 * (qx * qx + qz * qz)) * y + 2 * (qy * qz + w * qx) * z,
+        2 * (qx * qz + w * qy) * x + 2 * (qy * qz - w * qx) * y + (1 - 2 * (qx * qx + qy * qy)) * z,
+    )
+
+
+def encloses(
+    geometry: Mapping[str, float],
+    position: Sequence[float],
+    quat: Sequence[float],
+    point: Sequence[float],
+) -> bool:
+    """True if a world ``point`` lies inside a cup's volume.
+
+    The cup is a truncated cone centred at ``position``: ``bottom_radius`` (the
+    opening) at local z = -height/2, ``top_radius`` at +height/2.
+    """
+    x, y, z = _to_local(point, position, quat)
+    fraction = z / geometry["height"] + 0.5  # 0 at the opening, 1 at the closed end
+    if not 0.0 <= fraction <= 1.0:
+        return False
+    radius = geometry["bottom_radius"] + fraction * (geometry["top_radius"] - geometry["bottom_radius"])
+    return math.hypot(x, y) <= radius
+
+
+def find_container(
+    point: Sequence[float],
+    containers: Sequence[Mapping[str, Any]],
+    measured: Mapping[str, Mapping[str, Any]],
+) -> str | None:
+    """Id of the container whose volume holds ``point`` (an object's centre).
+
+    ``None`` if no container does, e.g. in the open, behind a screen, or after
+    a cup was lifted off. Being inside two containers at once is an error.
+    """
+    inside = [
+        c["id"]
+        for c in containers
+        if encloses(c["geometry"], measured[c["id"]]["world"], measured[c["id"]]["quat"], point)
+    ]
+    if len(inside) > 1:
+        raise GenerationError(f"object centre is inside several containers at once: {inside}")
+    return inside[0] if inside else None
+
+
 def _entity_info(entity: Mapping[str, Any]) -> EntityInfo:
     attributes: dict[str, Any] = {"color_rgb": list(entity["color_rgb"])}
     if "radius" in entity:
@@ -80,6 +138,7 @@ def build_annotation(
     if len(label_to_id) != len(entities) or 0 in label_to_id:
         raise GenerationError("entity labels must be unique and non-zero")
 
+    container_entities = [e for e in entities if e["kind"] == "container"]
     frames = []
     for t, measured in enumerate(frames_raw):
         objects, containers = [], []
@@ -104,6 +163,7 @@ def build_annotation(
                         occlusion=status,
                         occluder_id=occluder,
                         visible_fraction=int(m["visible_px"]) / amodal if amodal else 0.0,
+                        container_id=find_container(m["world"], container_entities, measured),
                     )
                 )
             else:
@@ -127,6 +187,7 @@ def build_annotation(
         frames=tuple(frames),
         metadata={"seed": spec.seed, "scene_spec": spec.to_dict(), **(metadata or {})},
         mask_indices={e["id"]: int(e["label"]) for e in entities},
+        has_containment=True,
     )
     annotation.validate()
     return annotation

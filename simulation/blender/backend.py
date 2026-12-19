@@ -24,6 +24,7 @@ from simulation.scenarios import SCENARIOS
 
 ENTRY_SCRIPT = Path(__file__).with_name("entry.py")
 BLENDER_ENV = "BLENDER_EXECUTABLE"
+DEVICES = ("CPU", "OPTIX", "CUDA")
 MAX_ENTITIES = 7  # label palette size in simulation/blender/renderer.py
 
 
@@ -45,10 +46,14 @@ class BlenderBackend(SimulationBackend):
         self,
         executable: str,
         samples: int,
+        device: str = "CPU",
         timeout_s: float = 3600,
         frame_name_format: str = "{index:06d}.png",
     ) -> None:
+        if device not in DEVICES:
+            raise ValueError(f"unknown render device {device!r}; expected one of {DEVICES}")
         self.executable = executable
+        self.device = device
         self.samples = int(samples)
         self.timeout_s = timeout_s
         self.frame_name_format = frame_name_format
@@ -59,6 +64,7 @@ class BlenderBackend(SimulationBackend):
         return cls(
             executable=find_blender(blender_cfg.get("executable")),
             samples=config["render"]["samples"],
+            device=config["render"].get("device", "CPU"),
             timeout_s=float(blender_cfg.get("timeout_s", 3600)),
         )
 
@@ -77,7 +83,7 @@ class BlenderBackend(SimulationBackend):
             "image_width": spec.image_width,
             "image_height": spec.image_height,
             "camera": spec.parameters["camera"],
-            "render": {"samples": self.samples},
+            "render": {"samples": self.samples, "device": self.device},
             "entities": entities,
             "trajectories": {k: [list(p) for p in v] for k, v in scenario.trajectories(spec).items()},
             "frames_dir": str(frames_dir),
@@ -122,8 +128,11 @@ class BlenderBackend(SimulationBackend):
                 "blender_version": raw.get("blender_version"),
                 "rgb_engine": "CYCLES",
                 "samples": self.samples,
+                "device": self.device,
+                "device_name": raw.get("device_name"),
                 "mask_engine": "BLENDER_WORKBENCH",
                 "render_seconds": raw.get("render_seconds"),
+                "rgb_seconds": raw.get("rgb_seconds"),
             },
         }
         return build_annotation(spec, job["entities"], raw, metadata)

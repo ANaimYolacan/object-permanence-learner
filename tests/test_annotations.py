@@ -144,3 +144,47 @@ def test_object_state_is_immutable():
     state = ObjectState("x", (0.5, 0.5), (0, 0, 0), OcclusionStatus.VISIBLE)
     with pytest.raises(dataclasses.FrozenInstanceError):
         state.object_id = "y"  # type: ignore[misc]
+
+
+# --------------------------------------------------------------------------- #
+# Containment (0.3.0)
+# --------------------------------------------------------------------------- #
+def _with_ball_container(annotation, frame_index, container_id):
+    frames = list(annotation.frames)
+    frame = frames[frame_index]
+    ball = dataclasses.replace(frame.objects[0], container_id=container_id)
+    frames[frame_index] = dataclasses.replace(frame, objects=(ball,))
+    return dataclasses.replace(annotation, frames=tuple(frames))
+
+
+def test_containment_survives_round_trip(annotation):
+    loaded = SequenceAnnotation.from_dict(annotation.to_dict())
+    assert loaded == annotation and loaded.has_containment
+    assert [f.objects[0].container_id for f in loaded.frames] == [None, None, "cup_a", "cup_a"]
+
+
+def test_container_may_differ_from_visual_occluder(annotation):
+    # cup_a blocks the view while the ball sits in cup_b: legal and meaningful.
+    _with_ball_container(annotation, 2, "cup_b").validate()
+
+
+@pytest.mark.parametrize("bad_id", ["ghost", "ball"])
+def test_container_id_must_be_a_container(annotation, bad_id):
+    with pytest.raises(AnnotationError, match="not a declared container"):
+        _with_ball_container(annotation, 2, bad_id).validate()
+
+
+def test_container_id_requires_has_containment(annotation):
+    with pytest.raises(AnnotationError, match="has_containment is false"):
+        dataclasses.replace(annotation, has_containment=False).validate()
+
+
+def test_v0_2_files_load_with_containment_unknown(annotation):
+    data = annotation.to_dict()
+    data["schema_version"] = "0.2.0"
+    del data["has_containment"]
+    for frame in data["frames"]:
+        del frame["objects"][0]["container_id"]
+    loaded = SequenceAnnotation.from_dict(data)
+    loaded.validate()
+    assert not loaded.has_containment

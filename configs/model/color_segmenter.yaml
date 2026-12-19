@@ -1,0 +1,19 @@
+# Classical colour segmenter (src/object_permanence/perception/color_segmenter.py).
+# Tuned by hand on synthetic_v0 (5 sequences) and synthetic_v0_browncups (3). Colours are CIELAB units; lengths
+# and areas are pixels at a 256 px short image side.
+name: color_segmenter
+parameters:
+  min_background_fraction: 0.06  # a colour covering this much of the image is background
+  color_bin: 2.0
+  lighter_tolerance: 2.0         # background may be this much lighter ...
+  shadow_tolerance: 25.0         # ... or darker (soft shadows), at the same hue
+  chroma_tolerance: 2.0
+  vivid_chroma: 5.0
+  vivid_peak_fraction: 0.5
+  hue_tolerance: 25.0            # degrees; separates touching objects of different hue
+  glow_width: 3.0
+  min_vivid_area: 6.0
+  min_neutral_area: 40.0
+  notch_depth: 3.5               # below ~2.5, single cups get cut apart
+  max_cut_ratio: 0.6
+  min_split_area: 80.0

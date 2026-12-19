@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from object_permanence.data.annotations import FrameAnnotation, OcclusionStatus, SequenceAnnotation
+from object_permanence.perception.segmentation import Segment
 
 STATUS_COLORS_RGB: dict[OcclusionStatus, tuple[int, int, int]] = {
     OcclusionStatus.VISIBLE: (40, 200, 40),
@@ -62,8 +63,32 @@ def draw_overlay(
         center = _px(o.position_image, w, h)
         cv2.circle(image, center, 7, color, 2)
         label = STATUS_SHORT[o.occlusion] + (f" {o.occluder_id}" if o.occluder_id else "")
+        if o.container_id and o.container_id != o.occluder_id:
+            label += f" (in {o.container_id})"  # the visual occluder is not the holder
         cv2.putText(image, label, (center[0] + 9, center[1] - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.35, color, 1)
     cv2.putText(image, f"t={frame_annotation.frame_index}", (4, 12), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
+    return image
+
+
+SEGMENT_COLORS_RGB = (
+    (230, 40, 40), (40, 200, 40), (40, 90, 240), (240, 200, 0), (220, 0, 220), (0, 210, 210),
+)
+
+
+def draw_segments(frame: np.ndarray, segments: Sequence[Segment], scale: int = 2) -> np.ndarray:
+    """Tint each segment and mark its centroid. Colours follow ``segment_id``, so
+    they do not identify the same object across frames."""
+    image = frame.copy()
+    for s in segments:
+        color = np.array(SEGMENT_COLORS_RGB[s.segment_id % len(SEGMENT_COLORS_RGB)])
+        image[s.mask] = (0.5 * image[s.mask] + 0.5 * color).astype(np.uint8)
+    h, w = image.shape[:2]
+    image = cv2.resize(image, (w * scale, h * scale), interpolation=cv2.INTER_NEAREST)
+    for s in segments:
+        center = _px(s.centroid, w * scale, h * scale)
+        cv2.drawMarker(image, center, (255, 255, 255), cv2.MARKER_CROSS, 8, 1)
+    if segments:
+        cv2.putText(image, f"t={segments[0].frame_index}", (4, 12), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
     return image
 
 

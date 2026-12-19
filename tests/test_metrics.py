@@ -10,10 +10,13 @@ import pytest
 
 from object_permanence.data.annotations import OcclusionStatus
 from object_permanence.evaluation import (
+    CONTAINER_SCOPES,
+    NO_CONTAINER,
     NO_TRACK,
     OCCLUSION_CODES,
     SUBSETS,
     AlignedSequence,
+    ContainerChoice,
     Evaluator,
     IdentitySwitches,
     PositionError,
@@ -213,7 +216,7 @@ def test_invalid_subset_and_unit_rejected():
 def test_default_metrics_cover_every_subset_and_unit():
     metrics = default_metrics()
     names = [m.name for m in metrics]
-    assert len(names) == len(set(names)) == 2 * len(SUBSETS) + 1
+    assert len(names) == len(set(names)) == 2 * len(SUBSETS) + len(CONTAINER_SCOPES) + 1
     assert "position_error_pixel/hidden" in names and "identity_switches" in names
     assert all(m.missing_penalty == 0.3 for m in default_metrics(0.3) if isinstance(m, PositionError))
 
@@ -412,3 +415,112 @@ def test_duplicate_estimate_frames_rejected(annotation):
     duplicated = SequenceEstimate(est.sequence_id, est.frames + est.frames[:1])
     with pytest.raises(ValueError, match="twice"):
         align_with_mapping(duplicated, annotation, {7: "ball"})
+
+
+# --------------------------------------------------------------------------- #
+# Container choice
+# --------------------------------------------------------------------------- #
+def _choice_seq(occlusion, held_by, pred_x, width=100, height=100, pred_y=0.5, centres=None):
+    """One object, two static containers at x = 0.2 and 0.8. pred_x None = no prediction."""
+    t = len(occlusion)
+    valid = np.array([[x is not None] for x in pred_x])
+    pred = np.array([[[np.nan if x is None else x, pred_y]] for x in pred_x], dtype=float)
+    centres = [[0.2, 0.5], [0.8, 0.5]] if centres is None else centres
+    base = _aligned(
+        np.full((t, 1, 2), 0.5), pred, np.array(occlusion)[:, None], width, height, valid=valid
+    )
+    return dataclasses.replace(
+        base,
+        gt_container_positions=np.tile(np.array(centres, dtype=float), (t, 1, 1)),
+        gt_container_index=np.array(held_by)[:, None],
+    )
+
+
+def test_container_choice_accuracy_by_hand():
+    # Scored: frames 1-4 (hidden, in container 0). Nearest: 0, 1, missing, 0.
+    none = NO_CONTAINER
+    seq = _choice_seq([V, F, F, F, F, V], [none, 0, 0, 0, 0, none], [0.9, 0.1, 0.7, None, 0.3, 0.9])
+    r = _run(ContainerChoice("hidden"), seq)
+    assert r.value == pytest.approx(2 / 3) and r.count == 3 and r.coverage == 0.75
+    assert r.details["accuracy_missing_as_wrong"] == 0.5
+    assert r.details["chance_level"] == 0.5
+    # Reveal: only frame 4, the last hidden frame before the object reappears.
+    r = _run(ContainerChoice("reveal"), seq)
+    assert r.value == 1.0 and r.details["num_expected"] == 1
+
+
+def test_reveal_scores_each_reappearance_and_ignores_unrevealed_end():
+    none = NO_CONTAINER
+    # Hidden 0-1 (revealed at 2), hidden 3 (revealed at 4), hidden 5-6 (video ends).
+    seq = _choice_seq([F, F, V, F, V, F, F], [0, 0, none, 1, none, 1, 1], [0.8, 0.2, 0.5, 0.2, 0.5, 0.8, 0.8])
+    r = _run(ContainerChoice("reveal"), seq)
+    assert r.details["num_expected"] == 2 and r.value == 0.5  # frame 1 right, frame 3 wrong
+
+
+def test_reveal_uses_last_contained_frame_of_the_hidden_period():
+    # The cup is already off at frame 1 but the ball is still hidden behind something.
+    seq = _choice_seq([F, F, V], [0, NO_CONTAINER, NO_CONTAINER], [0.2, 0.8, 0.5])
+    r = _run(ContainerChoice("reveal"), seq)
+    assert r.details["num_expected"] == 1 and r.value == 1.0
+
+
+def test_hidden_without_container_is_not_scored():
+    # Hidden behind a screen and out of frame: position error covers these, not this metric.
+    r = _run(ContainerChoice("hidden"), _choice_seq([F, O], [NO_CONTAINER] * 2, [0.2, 0.8]))
+    assert math.isnan(r.value) and math.isnan(r.coverage) and r.count == 0
+
+
+def test_container_choice_uses_pixel_distance_on_non_square_images():
+    # 400x100 image, prediction (0.5, 0.5). Container 0 is off 0.1 in x = 40 px,
+    # container 1 off 0.2 in y = 20 px: 1 is nearer, though normalized coords say 0.
+    seq = _choice_seq([F], [1], [0.5], width=400, height=100, centres=[[0.6, 0.5], [0.5, 0.7]])
+    assert _run(ContainerChoice("hidden"), seq).value == 1.0
+
+
+@pytest.mark.parametrize("held_by", [0, 1])
+def test_container_choice_tie_is_wrong_regardless_of_order(held_by):
+    seq = _choice_seq([F], [held_by], [0.5], centres=[[0.25, 0.5], [0.75, 0.5]])
+    assert _run(ContainerChoice("hidden"), seq).value == 0.0
+
+
+def test_container_choice_scores_holder_not_visual_occluder(annotation):
+    # cup_a blocks the view but the ball is in cup_b; predicting cup_b is correct.
+    frames = list(annotation.frames)
+    for i in (2, 3):
+        ball = dataclasses.replace(frames[i].objects[0], container_id="cup_b")
+        frames[i] = dataclasses.replace(frames[i], objects=(ball,))
+    moved = dataclasses.replace(annotation, frames=tuple(frames))
+    estimate = SequenceEstimate(
+        moved.sequence_id,
+        tuple(FrameEstimate(i, (ObjectEstimate(7, (0.7, 0.55), 0.1, 0.8),)) for i in range(4)),
+    )
+    assert _evaluate(estimate, moved, [ContainerChoice()])["container_choice/hidden"].value == 1.0
+
+
+def test_unannotated_containment_is_skipped_not_scored(annotation):
+    frames = tuple(
+        dataclasses.replace(f, objects=(dataclasses.replace(f.objects[0], container_id=None),))
+        for f in annotation.frames
+    )
+    unknown = dataclasses.replace(annotation, frames=frames, has_containment=False)
+    r = _evaluate(_estimate(unknown, 0.0), unknown, [ContainerChoice()])["container_choice/hidden"]
+    assert math.isnan(r.value) and r.details["num_sequences_skipped"] == 1
+
+
+def test_container_choice_coverage_cannot_be_hidden(annotation):
+    results = _evaluate(_sparse_estimate(annotation, (0, 1)), annotation, default_metrics())
+    r = results["container_choice/hidden"]
+    assert math.isnan(r.value) and r.coverage == 0.0
+    assert r.details["accuracy_missing_as_wrong"] == 0.0
+    line = next(x for x in format_results(results).splitlines() if x.startswith("container_choice/hidden"))
+    assert "coverage=0.0%" in line and "chance=0.500" in line
+
+
+def test_container_choice_validation():
+    with pytest.raises(ValueError, match="scope"):
+        ContainerChoice("final")  # type: ignore[arg-type]
+    seq = _choice_seq([F], [0], [0.2])
+    with pytest.raises(ValueError, match="go together"):
+        dataclasses.replace(seq, gt_container_index=None)
+    with pytest.raises(ValueError, match="out of range"):
+        dataclasses.replace(seq, gt_container_index=np.array([[2]]))

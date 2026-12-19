@@ -30,7 +30,9 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = "0.2.0"  # 0.2.0: optional instance masks (mask_indices)
+# 0.2.0: optional instance masks (mask_indices)
+# 0.3.0: optional containment (container_id, has_containment)
+SCHEMA_VERSION = "0.3.0"
 
 Vec2 = tuple[float, float]
 Vec3 = tuple[float, float, float]
@@ -79,7 +81,14 @@ class EntityInfo:
 
 @dataclass(frozen=True)
 class ObjectState:
-    """Ground-truth state of one tracked object in one frame."""
+    """Ground-truth state of one tracked object in one frame.
+
+    ``occluder_id`` and ``container_id`` answer different questions:
+    ``occluder_id`` is what blocks the camera's view of the object;
+    ``container_id`` is the container physically enclosing it (``None`` = in no
+    container, but only if the sequence has ``has_containment``). They differ
+    e.g. when a decoy cup passes in front of the cup holding the ball.
+    """
 
     object_id: str
     position_image: Vec2
@@ -87,6 +96,7 @@ class ObjectState:
     occlusion: OcclusionStatus
     occluder_id: str | None = None
     visible_fraction: float | None = None
+    container_id: str | None = None
 
     @property
     def is_visible(self) -> bool:
@@ -126,6 +136,10 @@ class SequenceAnnotation:
     ``mask_indices`` maps entity ids to the integer value that entity's
     *visible* pixels carry in the per-frame instance masks (0 is background).
     It is empty when the sequence has no masks.
+
+    ``has_containment`` states whether ``ObjectState.container_id`` was
+    annotated. Without it, ``container_id=None`` means "unknown", not "in no
+    container", and container metrics must not be computed.
     """
 
     sequence_id: str
@@ -137,6 +151,7 @@ class SequenceAnnotation:
     frames: tuple[FrameAnnotation, ...]
     metadata: dict[str, Any] = field(default_factory=dict)
     mask_indices: dict[str, int] = field(default_factory=dict)
+    has_containment: bool = False
     schema_version: str = SCHEMA_VERSION
 
     @property
@@ -182,6 +197,7 @@ class SequenceAnnotation:
             "containers": [_entity_to_dict(e) for e in self.containers],
             "frames": [_frame_to_dict(f) for f in self.frames],
             "mask_indices": self.mask_indices,
+            "has_containment": self.has_containment,
             "metadata": self.metadata,
         }
 
@@ -200,6 +216,8 @@ class SequenceAnnotation:
                 metadata=dict(data.get("metadata", {})),
                 # Absent in 0.1.x files: no masks.
                 mask_indices={str(k): int(v) for k, v in data.get("mask_indices", {}).items()},
+                # Absent before 0.3.0: containment unknown.
+                has_containment=bool(data.get("has_containment", False)),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise AnnotationError(f"Malformed annotation data: {exc!r}") from exc
@@ -246,6 +264,7 @@ def _frame_to_dict(f: FrameAnnotation) -> dict[str, Any]:
                 "occlusion": o.occlusion.value,
                 "occluder_id": o.occluder_id,
                 "visible_fraction": o.visible_fraction,
+                "container_id": o.container_id,
             }
             for o in f.objects
         ],
@@ -279,6 +298,7 @@ def _frame_from_dict(d: dict[str, Any]) -> FrameAnnotation:
             visible_fraction=(
                 None if o.get("visible_fraction") is None else float(o["visible_fraction"])
             ),
+            container_id=o.get("container_id"),
         )
         for o in d["objects"]
     )
@@ -357,6 +377,11 @@ def _validation_errors(a: SequenceAnnotation) -> Iterable[str]:
                     yield f"{ow}: invalid occluder_id {o.occluder_id!r}"
             elif o.occluder_id is not None:
                 yield f"{ow}: occluder_id set but status is {o.occlusion.value}"
+            if o.container_id is not None:
+                if not a.has_containment:
+                    yield f"{ow}: container_id set but has_containment is false"
+                if o.container_id not in container_ids:
+                    yield f"{ow}: container_id {o.container_id!r} is not a declared container"
             if o.visible_fraction is not None:
                 vf = o.visible_fraction
                 if not 0.0 <= vf <= 1.0:

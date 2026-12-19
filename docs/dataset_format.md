@@ -1,4 +1,4 @@
-# Dataset format (schema version 0.2.0)
+# Dataset format (schema version 0.3.0)
 
 Implementation: `src/object_permanence/data/annotations.py` (schema, validation)
 and `src/object_permanence/data/dataset.py` (loading).
@@ -33,7 +33,7 @@ data/processed/<dataset_name>/...                     # derived/cached data (sam
 
 ```json
 {
-  "schema_version": "0.2.0",
+  "schema_version": "0.3.0",
   "sequence_id": "seq_000000",
   "fps": 30.0,
   "image_width": 256,
@@ -50,7 +50,8 @@ data/processed/<dataset_name>/...                     # derived/cached data (sam
         "position_world": [0.30, 0.00, 0.05],
         "occlusion": "fully_occluded",
         "occluder_id": "cup_a",
-        "visible_fraction": 0.0
+        "visible_fraction": 0.0,
+        "container_id": "cup_a"
       }],
       "containers": [{
         "container_id": "cup_a",
@@ -61,6 +62,7 @@ data/processed/<dataset_name>/...                     # derived/cached data (sam
     }
   ],
   "mask_indices": {"ball": 1, "cup_a": 2},
+  "has_containment": true,
   "metadata": {"seed": 123, "scenario": "...", "generator": "..."}
 }
 ```
@@ -72,6 +74,27 @@ at the image border is not occlusion). `occluder_id` is the entity whose pixels
 cover most of the object's hidden region: the visual occluder, which is not
 necessarily the container holding it.
 `visible_fraction` is optional (`null` if unknown).
+
+## Containment (since 0.3.0, optional)
+
+`container_id` is the container that **physically encloses** the object, or
+`null` if none does. It is independent of visibility and of `occluder_id`:
+
+| Situation | `occluder_id` | `container_id` |
+|---|---|---|
+| Ball in cup_2, nothing else in front | `cup_2` | `cup_2` |
+| Ball in cup_2, cup_0 passes in front | `cup_0` | `cup_2` |
+| Object behind a static screen | the screen | `null` |
+| Cup lifted off, ball in the open | `null` | `null` |
+
+* For generated data it is computed from 3D poses and container dimensions
+  (`find_container` in `simulation/ground_truth.py`): the object's *centre* lies
+  inside the container's volume. It does not use pixels or the scenario script.
+  An object can therefore count as contained while a cup is still a little above
+  the table and part of the object is visible.
+* `has_containment` states whether `container_id` was annotated. If it is false
+  or missing, `null` means **unknown**, and container metrics skip the sequence.
+* It is ground truth for evaluation, never model input.
 
 ## Instance masks (since 0.2.0, optional)
 
@@ -97,6 +120,7 @@ necessarily the container holding it.
 * `occluder_id` is required for `partially_occluded`/`fully_occluded` and must not be set
   otherwise. It must name another known entity.
 * `visible_fraction`, if given, is in `[0,1]` and is `0` for hidden objects.
+* `container_id`, if set, names a declared container and requires `has_containment`.
 * Container orientations are unit quaternions (tolerance 1e-3).
 * `mask_indices` keys are known entity ids. Values are unique, and `0` is reserved for background.
 
@@ -116,3 +140,5 @@ different major version.
 
 * 0.2.0: added optional `mask_indices` and per-frame instance masks. 0.1.x files
   still load and are treated as having no masks.
+* 0.3.0: added optional `container_id` and `has_containment`. Older files still
+  load, with containment unknown.

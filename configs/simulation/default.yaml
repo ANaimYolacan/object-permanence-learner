@@ -9,6 +9,8 @@ frames_root: data/raw/synthetic_v0
 annotations_root: data/annotations/synthetic_v0
 masks_root: data/annotations/synthetic_v0/masks
 
+workers: 4                  # Blender processes at once; does not affect the data
+
 blender:
   # Path to blender(.exe). null -> $BLENDER_EXECUTABLE, then `blender` on PATH.
   executable: null
@@ -44,4 +46,5 @@ camera:
   lens_mm: 35
 
 render:
-  samples: 32               # Cycles samples for RGB frames (CPU, seeded per sequence)
+  samples: 32               # Cycles samples for RGB frames (seeded per sequence)
+  device: OPTIX             # CPU, OPTIX (NVIDIA RTX) or CUDA. No silent fallback.

@@ -38,6 +38,7 @@ def make_annotation(sequence_id: str = "seq_000000", num_frames: int = 4) -> Seq
                         ),
                         occluder_id="cup_a" if hidden else None,
                         visible_fraction=0.0 if hidden else 1.0,
+                        container_id="cup_a" if hidden else None,
                     ),
                 ),
                 containers=(
@@ -56,6 +57,7 @@ def make_annotation(sequence_id: str = "seq_000000", num_frames: int = 4) -> Seq
         frames=tuple(frames),
         metadata={"source": "unit-test fixture"},
         mask_indices={"ball": 1, "cup_a": 2, "cup_b": 3},
+        has_containment=True,
     )
 
 

@@ -12,11 +12,14 @@ import numpy as np
 
 from object_permanence.data.annotations import SequenceAnnotation
 from object_permanence.evaluation.metrics import (
+    CONTAINER_SCOPES,
+    NO_CONTAINER,
     NO_TRACK,
     OCCLUSION_CODES,
     SUBSETS,
     UNITS,
     AlignedSequence,
+    ContainerChoice,
     IdentitySwitches,
     Metric,
     MetricResult,
@@ -44,6 +47,30 @@ def ground_truth_arrays(
     return object_ids, positions, occlusion
 
 
+def containment_arrays(
+    annotation: SequenceAnnotation,
+) -> tuple[np.ndarray, np.ndarray] | tuple[None, None]:
+    """Return ``(container positions (T, C, 2), container index (T, N))`` from GT.
+
+    ``(None, None)`` if the sequence has no containment annotations, so
+    "unknown" is never mistaken for "in no container".
+    """
+    if not annotation.has_containment:
+        return None, None
+    column = {container_id: c for c, container_id in enumerate(annotation.container_ids)}
+    t, n = annotation.num_frames, len(annotation.object_ids)
+    positions = np.empty((t, len(column), 2), dtype=np.float64)
+    index = np.full((t, n), NO_CONTAINER, dtype=np.int64)
+    for i, frame in enumerate(annotation.frames):
+        for container in frame.containers:
+            positions[i, column[container.container_id]] = container.position_image
+        for j, object_id in enumerate(annotation.object_ids):
+            held_by = frame.object_state(object_id).container_id
+            if held_by is not None:
+                index[i, j] = column[held_by]
+    return positions, index
+
+
 def align_with_mapping(
     estimate: SequenceEstimate,
     annotation: SequenceAnnotation,
@@ -65,6 +92,7 @@ def align_with_mapping(
     if len(set(track_to_object.values())) != len(track_to_object):
         raise ValueError("mapping assigns several tracks to the same object")
 
+    container_positions, container_index = containment_arrays(annotation)
     t, n = gt_occlusion.shape
     pred_positions = np.full((t, n, 2), np.nan)
     pred_valid = np.zeros((t, n), dtype=bool)
@@ -96,6 +124,8 @@ def align_with_mapping(
         pred_valid=pred_valid,
         pred_track_ids=pred_track_ids,
         pred_confidence=pred_confidence,
+        gt_container_positions=container_positions,
+        gt_container_index=container_index,
     )
 
 
@@ -123,13 +153,15 @@ class Evaluator:
 def default_metrics(missing_penalty: float | None = None) -> list[Metric]:
     """The project's standard metric set.
 
-    Position error in both units for every occlusion subset, plus identity
-    switches. ``missing_penalty`` is passed to every :class:`PositionError`
-    (``None`` = no penalty; see that class).
+    Position error (the primary metric) in both units for every occlusion
+    subset, container choice derived from position, and identity switches.
+    ``missing_penalty`` is passed to every :class:`PositionError` (``None`` = no
+    penalty; see that class). It does not affect container choice.
     """
     metrics: list[Metric] = [
         PositionError(subset, unit, missing_penalty) for unit in UNITS for subset in SUBSETS
     ]
+    metrics.extend(ContainerChoice(scope) for scope in CONTAINER_SCOPES)
     metrics.append(IdentitySwitches())
     return metrics
 
@@ -145,5 +177,8 @@ def format_results(results: Mapping[str, MetricResult]) -> str:
         penalty = result.details.get("missing_penalty")
         if penalty is not None:
             line += f"  missing_penalty={penalty}"
+        chance = result.details.get("chance_level")
+        if chance is not None and not math.isnan(chance):
+            line += f"  chance={chance:.3f}"
         lines.append(line)
     return "\n".join(lines)

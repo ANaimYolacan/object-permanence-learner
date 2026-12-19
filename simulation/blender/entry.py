@@ -48,10 +48,13 @@ def main(job_path: str) -> None:
     name = job.get("frame_name_format", "{index:06d}.png")
 
     # Pass 1: RGB frames (model input).
-    renderer.configure_cycles(scene, job["render"]["samples"], job["seed"])
+    render = job["render"]
+    device_name = renderer.configure_cycles(scene, render["samples"], job["seed"], render["device"])
     for t in range(num_frames):
         place_frame(objects, trajectories, t)
         renderer.render_to_file(scene, os.path.join(job["frames_dir"], name.format(index=t)))
+
+    rgb_done = time.time()
 
     # Pass 2: masks and measurements (ground truth).
     renderer.configure_workbench(scene)
@@ -68,7 +71,9 @@ def main(job_path: str) -> None:
 
     raw = {
         "blender_version": bpy.app.version_string,
+        "device_name": device_name,
         "render_seconds": round(time.time() - started, 2),
+        "rgb_seconds": round(rgb_done - started, 2),
         "frames": frames,
     }
     with open(job["raw_ground_truth_path"], "w", encoding="utf-8") as f:

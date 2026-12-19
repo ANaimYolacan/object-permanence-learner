@@ -5,7 +5,11 @@ import math
 import numpy as np
 import pytest
 
-from object_permanence.evaluation import mask_iou, match_segments_to_entities
+from object_permanence.evaluation import (
+    SegmentationEvaluator,
+    mask_iou,
+    match_segments_to_entities,
+)
 from object_permanence.perception import (
     segment_from_mask,
     segments_from_label_map,
@@ -98,3 +102,67 @@ def test_missing_segment_scores_zero():
     masks = make_masks(annotation)
     matches = match_segments_to_entities([], masks[0], annotation)
     assert matches and all(m.segment_id is None and m.iou == 0.0 for m in matches)
+
+
+# --------------------------------------------------------------------------- #
+# SegmentationEvaluator
+# --------------------------------------------------------------------------- #
+def _gt_frame():
+    """6x8 image: ball (1) 1x2 px; cup_a (2) and cup_b (3) 2x2 px, side by side."""
+    gt = np.zeros((6, 8), np.uint16)
+    gt[0, 0:2] = 1
+    gt[3:5, 2:4] = 2
+    gt[3:5, 4:6] = 3
+    return gt
+
+
+def _score(label_map, gt, annotation):
+    evaluator = SegmentationEvaluator()
+    evaluator.update(segments_from_label_map(label_map, 0), gt, annotation)
+    return evaluator, evaluator.compute()
+
+
+def test_segmentation_evaluator_perfect(annotation):
+    gt = _gt_frame()
+    evaluator, scores = _score(gt, gt, annotation)
+    assert scores["cup"].count == 2 and scores["sphere"].count == 1
+    assert all(s.detection_rate == s.mean_iou == 1.0 for s in scores.values())
+    assert all(s.merged_rate == s.centroid_error_px == 0.0 for s in scores.values())
+    # The cups touch each other, the ball touches nothing.
+    assert scores["cup/touching"].count == 2 and "sphere/touching" not in scores
+    assert evaluator.extra_segments_per_frame == 0.0
+
+
+def test_segmentation_evaluator_merged_missing_and_extra(annotation):
+    gt = _gt_frame()
+    pred = np.zeros_like(gt)
+    pred[3:5, 2:6] = 1  # both cups in one segment: IoU 4/8 for each
+    pred[5, 7] = 2  # false positive; ball missed
+    evaluator, scores = _score(pred, gt, annotation)
+    assert scores["cup"].merged_rate == 1.0 and scores["cup"].mean_iou == 0.5
+    assert scores["cup"].centroid_error_px == pytest.approx(1.0)
+    # The missed ball counts as IoU 0 instead of disappearing from the mean.
+    assert scores["sphere"].detection_rate == scores["sphere"].mean_iou == 0.0
+    assert np.isnan(scores["sphere"].centroid_error_px)
+    assert evaluator.extra_segments_per_frame == 1.0
+
+
+def test_segmentation_evaluator_skips_hidden_entities(annotation):
+    gt = _gt_frame()
+    gt[gt == 1] = 0
+    _, scores = _score(gt, gt, annotation)
+    assert "sphere" not in scores
+
+
+def test_segmentation_evaluator_merge_equals_single_run(annotation):
+    gt = _gt_frame()
+    merged_cups = np.where(gt == 3, 2, gt)
+    whole = SegmentationEvaluator()
+    parts = [SegmentationEvaluator(), SegmentationEvaluator()]
+    for part, labels in zip(parts, (gt, merged_cups), strict=True):
+        for evaluator in (whole, part):
+            evaluator.update(segments_from_label_map(labels, 0), gt, annotation)
+    parts[0].merge(parts[1])
+    assert parts[0].compute() == whole.compute() and parts[0].num_frames == 2
+    with pytest.raises(ValueError, match="thresholds"):
+        whole.merge(SegmentationEvaluator(iou_threshold=0.75))
