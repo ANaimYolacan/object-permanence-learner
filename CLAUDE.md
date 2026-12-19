@@ -8,9 +8,13 @@ evaluation is behaviour *during* occlusion and at reappearance. Synthetic
 data comes from Blender. Real-world videos come later. See `README.md` for
 the research questions and `docs/architecture.md` for the design.
 
-Current status: foundation only (schema with instance masks, datasets, the
-segmentation interface, memory structure, metrics, config/seeding). No backend,
-scenario, concrete segmenter, model or training exists yet.
+Current status: data foundation plus the first synthetic pipeline (Blender
+shell-game scenario with masks and pixel-derived occlusion ground truth). No
+concrete segmenter, tracker, model or training exists yet.
+
+Generating data: set `BLENDER_EXECUTABLE` (or `blender.executable` in the
+simulation config), then `python scripts/generate_dataset.py`. Blender-dependent
+tests are marked `blender` and skipped unless `BLENDER_EXECUTABLE` is set.
 
 Planned model (decided): object-centric pipeline. A segmenter produces visible
 segments, a frame-0 point selects the target segment, and tracking + memory

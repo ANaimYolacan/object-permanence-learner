@@ -37,7 +37,7 @@ def test_overrides_are_typed_and_merged():
     config = load_config("configs/simulation/default.yaml", overrides)
     assert config["seed"] == 3
     assert config["sequence"]["fps"] == pytest.approx(29.97)
-    assert config["sequence"]["num_frames"] == 90  # untouched sibling kept
+    assert config["sequence"]["image_width"] == 256  # untouched sibling kept
     assert config["scene"]["num_objects"] == 2
 
 

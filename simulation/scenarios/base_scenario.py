@@ -2,7 +2,8 @@
 
 Scenario logic (what happens in a sequence) is backend-independent and should
 use only the explicit NumPy generator it is given, so every sequence is
-reproducible from ``(config, seed)``.
+reproducible from ``(config, seed)``. Given a spec, a scenario also describes
+its entities and their per-frame motion, which a backend renders.
 """
 
 from __future__ import annotations
@@ -27,6 +28,17 @@ class Scenario(ABC):
     @abstractmethod
     def sample_spec(self, sequence_id: str, seed: int) -> SceneSpec:
         """Return the fully specified sequence for ``seed``."""
+
+    @staticmethod
+    @abstractmethod
+    def entities(spec: SceneSpec) -> list[dict[str, Any]]:
+        """Renderable entities: dicts with ``id``, ``kind`` ("object" or
+        "container"), ``shape``, ``color_rgb`` and shape dimensions."""
+
+    @staticmethod
+    @abstractmethod
+    def trajectories(spec: SceneSpec) -> dict[str, list[tuple[float, float, float]]]:
+        """Per-frame centre position of every entity, keyed by entity id."""
 
     @staticmethod
     def rng(seed: int) -> np.random.Generator:

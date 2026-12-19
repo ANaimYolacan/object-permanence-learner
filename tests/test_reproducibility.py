@@ -44,3 +44,10 @@ def test_make_rng_independent_of_global_state():
 def test_environment_info_has_versions():
     info = environment_info()
     assert {"python", "numpy", "torch"} <= info.keys()
+
+
+def test_environment_info_is_yaml_serializable():
+    # Regression: torch.__version__ is a str subclass that yaml.safe_dump rejects.
+    import yaml
+
+    yaml.safe_dump(environment_info())

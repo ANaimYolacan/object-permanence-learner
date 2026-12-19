@@ -63,13 +63,13 @@ def environment_info() -> dict[str, Any]:
     info: dict[str, Any] = {
         "python": sys.version.split()[0],
         "platform": platform.platform(),
-        "numpy": np.__version__,
+        "numpy": str(np.__version__),
     }
     try:
         import torch
 
-        info["torch"] = torch.__version__
-        info["cuda_available"] = torch.cuda.is_available()
+        info["torch"] = str(torch.__version__)  # TorchVersion is a str subclass
+        info["cuda_available"] = bool(torch.cuda.is_available())
     except ImportError:
         info["torch"] = None
     return info

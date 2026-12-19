@@ -17,6 +17,8 @@ data/processed/<dataset_name>/...                     # derived/cached data (sam
   `index` is the annotation's `frame_index`.
 * Sequences are discovered from the annotation files. File stem == `sequence_id`.
 * Frames and ground truth are deliberately stored in separate trees.
+* `data/annotations/<dataset_name>/generation_config.yaml` is a snapshot of the
+  effective generation config plus library versions.
 
 ## Coordinate conventions
 
@@ -64,6 +66,11 @@ data/processed/<dataset_name>/...                     # derived/cached data (sam
 ```
 
 `occlusion` is one of `visible`, `partially_occluded`, `fully_occluded` or `out_of_frame`.
+For generated data it is derived from pixel counts (see `simulation/ground_truth.py`):
+`visible` means no pixel of the object is covered by another entity (truncation
+at the image border is not occlusion). `occluder_id` is the entity whose pixels
+cover most of the object's hidden region: the visual occluder, which is not
+necessarily the container holding it.
 `visible_fraction` is optional (`null` if unknown).
 
 ## Instance masks (since 0.2.0, optional)

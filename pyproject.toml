@@ -30,3 +30,4 @@ testpaths = ["tests"]
 # Lets tests run from a fresh checkout even before `pip install -e .`.
 pythonpath = ["src", "."]
 addopts = "-ra"
+markers = ["blender: renders with real Blender (needs BLENDER_EXECUTABLE)"]

@@ -67,12 +67,18 @@ class SimulationBackend(ABC):
     name: ClassVar[str]
 
     @abstractmethod
-    def generate(self, spec: SceneSpec, frames_dir: str | os.PathLike[str]) -> SequenceAnnotation:
-        """Render ``spec`` into ``frames_dir`` and return its annotation.
+    def generate(
+        self,
+        spec: SceneSpec,
+        frames_dir: str | os.PathLike[str],
+        masks_dir: str | os.PathLike[str],
+    ) -> SequenceAnnotation:
+        """Render ``spec`` and return its annotation.
 
-        Implementations must write exactly ``spec.num_frames`` RGB images named
-        according to ``docs/dataset_format.md`` and return an annotation that
-        passes ``SequenceAnnotation.validate()``.
+        Implementations must write exactly ``spec.num_frames`` RGB images to
+        ``frames_dir`` and the same number of instance masks to ``masks_dir``,
+        named according to ``docs/dataset_format.md``, and return an
+        annotation (with ``mask_indices``) that passes ``validate()``.
         """
 
 

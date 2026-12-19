@@ -1,9 +1,10 @@
 # Architecture
 
-Status: **foundation only.** Interfaces, the data schema (with instance masks),
-the segmentation interface, the memory structure and a few metrics exist and are
-unit-tested. No simulation backend, scenario, concrete segmenter, model or
-training loop exists yet. Nothing here demonstrates object permanence.
+Status: the data foundation and the first synthetic data pipeline exist and are
+tested: the schema (with instance masks), datasets, the segmentation interface,
+the memory structure, metrics, and a Blender-rendered shell-game scenario. No
+concrete segmenter, tracker, model or training loop exists yet. Nothing here
+demonstrates object permanence.
 
 ## Planned model design (decided)
 
@@ -103,11 +104,31 @@ discarded and segments are re-indexed spatially, so mask ids do not leak identit
 
 ### `simulation/`
 * `interface.py`: `SceneSpec` (a complete, JSON-serializable sequence description)
-  and `SimulationBackend.generate(spec, frames_dir) -> SequenceAnnotation`.
-* `scenarios/base_scenario.py`: `Scenario.sample_spec(sequence_id, seed)`.
-* `blender/`: Blender-side stubs. Planned: a host-side backend that launches
-  `blender --background --python … -- spec.json`. The renderer will also export
-  instance masks (Blender object-index pass).
+  and `SimulationBackend.generate(spec, frames_dir, masks_dir) -> SequenceAnnotation`.
+* `scenarios/`: `Scenario` (`sample_spec`, `entities`, `trajectories`) and
+  `ShellGameScenario`: one ball, identical cups, cover, random swaps (including
+  decoys) along collision-free arcs, reveal. Rule: a covered ball slides with its cup.
+* `ground_truth.py` (host): turns raw render measurements into a validated
+  annotation. Occlusion comes from pixel counts (see below).
+* `blender/backend.py` (host, no `bpy`): writes a job JSON and runs
+  `blender --background --factory-startup --python-exit-code 1 --python entry.py -- job.json`.
+* `blender/entry.py` + `scene_builder`, `object_factory`, `container_factory`,
+  `motion_generator`, `renderer` (inside Blender): place entities per frame,
+  render RGB (Cycles, CPU, seeded), then masks (Workbench flat colours, no
+  anti-aliasing) and per-object amodal renders. They import no project code
+  outside `simulation/blender`. `png_io.py` writes exact 8-bit masks.
+
+**Occlusion ground truth.** Per frame and object: `visible_px` from the full
+mask and `amodal_px` from a render of the object alone. Amodal 0 → out of
+frame; visible = amodal → visible; visible 0 → fully occluded; else partial.
+No thresholds. The occluder is the entity whose pixels cover most of the
+object's hidden region, i.e. the *visual* occluder. During a swap, a cup passing
+in front can be the occluder of a ball sitting in another cup. Which cup
+*contains* the ball is a different quantity and is not annotated yet.
+
+**Verified on generated data (5 sequences, 256×256):** projected centres match
+mask centroids within 0.05 px; hidden frames have no ball mask pixels;
+re-rendering from the seed reproduces frames, masks and annotations byte for byte.
 
 ### `object_permanence.data`
 * `annotations.py`: GT schema v0.2.0 (incl. `mask_indices`), validation, JSON I/O.
@@ -169,7 +190,8 @@ Defined once in `evaluation/metrics.py` and used everywhere:
 
 ## Open decisions
 
-1. **Blender execution model:** a subprocess (recommended), the `bpy` module, or MCP (dev only).
+1. **Containment ground truth:** add an explicit "container holding the object"
+   field (distinct from the visual occluder) for container-choice metrics.
 2. **Output head:** single point vs heatmap vs container choice (or a combination).
 3. **First concrete segmenter:** classical colour thresholding needs OpenCV
    connected components. Which learned or pretrained segmenter comes later.
