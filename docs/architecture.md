@@ -2,7 +2,7 @@
 
 Status: the data foundation and the first synthetic data pipeline exist and are
 tested: the schema (with instance masks), datasets, the segmentation interface,
-the memory structure, metrics, and three Blender-rendered scenarios. A
+the memory structure, metrics, and four Blender-rendered scenarios. A
 classical segmenter, a tracker and two hand-written baselines exist. No
 learned model or training loop exists yet. Nothing here demonstrates object permanence.
 
@@ -116,7 +116,7 @@ discarded and segments are re-indexed spatially, so mask ids do not leak identit
 * `scenarios/`: `Scenario` (`sample_spec`, `entities`, `trajectories`) and
   `ShellGameScenario`: one ball, identical cups, cover, random swaps (including
   decoys) along collision-free arcs, reveal. Rule: a covered ball slides with its cup.
-  `RollingScreenScenario` and `CupScreenScenario` add screens (see "Scenarios").
+  `RollingScreenScenario`, `CupScreenScenario` and `SlidingScreenScenario` add screens (see "Scenarios").
 * `ground_truth.py` (host): turns raw render measurements into a validated
   annotation. Occlusion comes from pixel counts (see below).
 * `blender/backend.py` (host, no `bpy`): writes a job JSON and runs
@@ -174,7 +174,8 @@ scripts process sequences in parallel (`--workers`); results do not depend on it
   `segments_from_label_map`, `select_segment_at`.
 * `color_segmenter.py`: `ColorSegmenter`, per-frame and training-free. Removes
   large border-reaching background colours and their shadows, separates vivid
-  objects by hue, and splits overlapping objects at notches in their outline.
+  objects by hue and neutral ones by a strong step in lightness, and splits
+  overlapping objects at notches in their outline.
   Parameters: `configs/model/color_segmenter.yaml`. Assumes a plain background.
 * `visual_encoder.py`: stub (features for learned segmenters / the end-to-end baseline).
 
@@ -186,7 +187,8 @@ scripts process sequences in parallel (`--workers`); results do not depend on it
   an `ObjectMemory`, using predicted position, shadow-tolerant colour and size
   (`tracking/assignment.py`: Hungarian matching). Tracks coast on their own velocity
   while several same-coloured ones share a segment, or when a segment has the wrong
-  size. A lost target may be re-found anywhere by colour, including by taking over a
+  size. If an object is partly covered, its remembered outline is fitted to the visible
+  part, so its position is that of the whole object, not of the visible part. A lost target may be re-found anywhere by colour, including by taking over a
   track that was created after it was lost.
 * `state_estimation/position_estimator.py`: the baselines `LastSeen` and
   `FollowOccluder`, and `estimate_sequence`, which runs them causally. They share
@@ -224,17 +226,21 @@ a physics engine, and follows the same rules everywhere:
 |---|---|---|
 | `shell_game` (`default.yaml`) | a cup covers the ball; cups swap | moves with its cup |
 | `rolling_screen` | the ball rolls behind a screen and out on the other side | keeps rolling |
-| `cup_screen` | a cup carries the ball behind a low screen, rises, and is put down empty elsewhere; the screen then slides away | moves with the cup, then stays where the cup was lifted |
+| `cup_screen`, ball left | a cup carries the ball behind a low screen, rises, and is put down empty elsewhere; the screen then slides away | moves with the cup, then stays where the cup was lifted |
+| `cup_screen`, ball kept | the cup stays down behind the screen and slides out with the ball; the screen slides away, then the cup is lifted | moves with the cup |
+| `sliding_screen` | a screen slides in front of a resting ball, pauses, and slides on or back | stays where it was |
 
-In both screen scenarios the sampler checks lines of sight and rejects a configuration in
+`scene.keep_ball_probability` (0.5) picks the `cup_screen` outcome, stored as `keeps_ball` in
+the scene spec. Nothing before the cup is behind the screen depends on it; the evidence is whether
+the cup rises. `cup_screen_v0*` predates the option and contains only "ball left".
+
+In the screen scenarios the sampler checks lines of sight and rejects a configuration in
 which the ball would not be hidden (or revealed) when it should be. Occlusion labels
 still come from rendered pixels only.
 
 Randomized so far: colours, positions, speeds and durations, screen size, directions.
 **Not** randomized yet: camera, lighting, ball and cup size, background; the screen
-scenarios have one ball and at most one cup. In `cup_screen` the cup always leaves empty,
-so a model could learn "a cup behind a screen loses its ball" without watching the lift.
-Before training, add sequences in which the cup comes out still holding the ball.
+scenarios have one ball and at most one cup.
 
 ## Segmenter results
 
@@ -258,13 +264,42 @@ shaded side of light cups is lost (IoU about 0.7, centroid shifted by a few pixe
 the last sliver of a ball under a lifting cup is missed. `synthetic_v0_heldout` has
 now been seen: tune nothing on it, and use a fresh set after changing the segmenter.
 
+Since then, touching neutral objects of very different lightness are also split (chosen on
+`cup_screen_v1_test`: a grey cup merged with a black screen). On two unseen sets (`seed=6000`,
+50 sequences each), detected / mean IoU: `synthetic_v0_test4` cups 99.0% / 0.854, balls 97.6% /
+0.879; `cup_screen_v1_test3` cups 98.3% / 0.882, balls 98.3% / 0.886, screens 100% / 0.983.
+
 ## Baseline results
 
 Hand-written rules, no learning. Run with `scripts/evaluate.py`; parameters in
 `configs/model/tracking_baselines.yaml`. Coverage is 100% for every entry; no missing
 penalty. Chance level for cup choice is 33.3%. Intervals are 95% Wilson.
 
-**Version 2 (current)**, tuned on 58 sequences (`synthetic_v0`, `_browncups`, `_test`),
+**Version 3 (current)**: partly covered objects are located by fitting their remembered outline.
+Tuned on 508 sequences (listed in the config), scored once on four unseen sets of 50 sequences
+each (`seed=6000`, GPU). "v2" is the previous version on the same videos. Hidden error in px:
+
+| Set (frames / hidden) | `LastSeen` | `FollowOccluder` | v2 `FollowOccluder` | *oracle* `LastSeen` / `FollowOccluder` |
+|---|---|---|---|---|
+| `synthetic_v0_test4` (6444 / 4565) | 45.9 | 1.7 | 2.6 | 45.7 / 0.7 |
+| `rolling_screen_v0_test3` (3426 / 1304) | 40.8 | 40.8 | 43.0 | 40.9 / 40.9 |
+| `sliding_screen_v0_test3` (5887 / 2670) | 0.4 | 2.9 | 3.4 | 0.1 / 2.6 |
+| `cup_screen_v1_test3` (7664 / 5249) | 57.5 | 22.8 | 29.5 | 57.5 / 22.4 |
+
+* Shell game, cup choice (chance 33.3%): `FollowOccluder` 99.7% of hidden frames and 49/50 at
+  reveal (90-100%), v2 99.5% and 49/50; `LastSeen` 43.4% and 15/50.
+* `cup_screen`, `FollowOccluder`, hidden frames after the cup came out: ball kept (21 sequences)
+  1.5 px, v2 27.1 px; ball left behind (29 sequences) 80.1 px, v2 75.8 px. The second number is
+  the rule's wrong assumption: it follows the empty cup, and now does so more faithfully.
+* The cup's track stayed within 12 px of the cup in all 50 `cup_screen` sequences.
+* **Still failing:** `synthetic_v0_test4/seq_000033` ends on the wrong cup (v2 too). In a fast swap
+  all three same-coloured cups form one blob, the coasting tracks drift, and one cup is too
+  far from its track when the blob splits. `synthetic_v0_test3/seq_000034` fails the same way.
+* A first attempt, scored once on `seed=5000` sets, reached 1.7 px for the kept ball but got
+  `synthetic_v0_test3/seq_000012` wrong, which v2 had right (reveal 48/50, v2 49/50): a shadow speck was
+  taken for a nearly hidden cup. Those sets then became tuning data, hence the new ones.
+
+**Version 2**, tuned on 58 sequences (`synthetic_v0`, `_browncups`, `_test`),
 scored once on `synthetic_v0_test2` (50 sequences, `seed=4000`, rendered on the GPU):
 
 | Baseline | Segments | Hidden error (px / diagonal) | Cup choice, hidden frames | Cup choice at reveal |
@@ -274,9 +309,7 @@ scored once on `synthetic_v0_test2` (50 sequences, `seed=4000`, rendered on the 
 | `LastSeen` | *oracle, diagnostic* | 35.9 / 0.099 | 51.9% | 16/50 |
 | `FollowOccluder` | *oracle, diagnostic* | 2.3 / 0.006 | 100% | 50/50 |
 
-6217 frames; hidden error n = 4325, cup choice on hidden frames n = 4241. With our
-segmenter the follow rule now does as well as with perfect masks, so segmentation no
-longer limits this scenario.
+6217 frames; hidden error n = 4325, cup choice on hidden frames n = 4241.
 
 **Version 1**, tuned on 8 sequences, scored once on `synthetic_v0_test` (50 sequences,
 6415 frames, `seed=3000`, rendered on the CPU):
@@ -302,9 +335,10 @@ cup"), so it is an upper reference for this scenario, not evidence of learned ob
 permanence. `identity_switches` is 0 by construction here, because the baselines
 report a single object; it is not informative yet.
 
-### Screen scenarios
+### Screen scenarios, version 2
 
-Same baselines and parameters (version 2, not tuned on screens), scored on 50 sequences
+Current numbers are in the version 3 table above. These are from version 2, not tuned on
+screens. Scored on 50 sequences
 each (`seed=1000`, GPU; `rolling_screen_v0_test`: 3640 frames, 1444 hidden;
 `cup_screen_v0_test`: 8139 frames, 5645 hidden). Coverage 100%, no missing penalty.
 Hidden error in px / diagonal:
@@ -319,14 +353,33 @@ Hidden error in px / diagonal:
 * `rolling_screen`: the screen does not move, so following it equals staying put. In the
   last hidden frame both are 78 px off on average (best case 48 px).
 * `cup_screen`, `FollowOccluder`: 10.7 px on hidden frames before the lift, 63.2 px once the
-  cup has left. It follows the empty cup. The 10.7 px (2.0 px in the shell game) probably comes
-  from the tracked centre shifting when only the cup's top shows above the screen; not verified.
+  cup has left. It follows the empty cup. Part of the 10.7 px (2.0 px in the shell game) is the
+  tracker losing the cup as it goes behind the screen (see below).
 * Perfect masks do not help, so the errors come from the rules, not from segmentation.
 * Container choice is uninformative here: no container in `rolling_screen`, a single one
   in `cup_screen` (100% at a chance level of 100%).
 * `ColorSegmenter` on these sets (IoU >= 0.5): screens detected 100%, balls 98.1% / 98.6%, cups 97.0%.
 
-These sets have now been seen. Use a fresh seed to score anything tuned on them.
+`sliding_screen_v0_test` (5690 frames, 2553 hidden) and `cup_screen_v1_test` (7704 frames, 5332
+hidden; ball left in 25 sequences, kept in 25), 50 sequences each, `seed=2000`, same conditions:
+
+| Baseline | Segments | `sliding_screen` | `cup_screen`, both outcomes |
+|---|---|---|---|
+| `LastSeen` | `ColorSegmenter` | 1.3 / 0.004 | 61.9 / 0.171 |
+| `FollowOccluder` | `ColorSegmenter` | 3.4 / 0.009 | 27.7 / 0.077 |
+| `LastSeen` | *oracle, diagnostic* | 1.3 / 0.003 | 61.9 / 0.171 |
+| `FollowOccluder` | *oracle, diagnostic* | 3.4 / 0.009 | 25.3 / 0.070 |
+
+* `sliding_screen`: `FollowOccluder` is right while the screen stands still, then follows it:
+  12.2 px on hidden frames after the screen starts to leave (`LastSeen`: 1.2 px).
+* `cup_screen`, once the cup has come out (px, `ColorSegmenter`): ball left, `LastSeen` 72.8 and
+  `FollowOccluder` 63.4; ball kept, 93.6 and 30.9.
+* **Tracker problem, fixed in version 3.** With the ball kept, `FollowOccluder` assumes the right thing and should
+  be close to 0. Instead, the tracker lost the cup's track in 18 of 25 sequences, before the screen
+  slid away: the cup's visible part shrinks as it goes behind the screen. In the 7 others the
+  error at that point was 1-6 px. Perfect masks barely helped.
+
+All sets named in this document have now been seen. Use a fresh seed to score anything tuned on them.
 
 ## Position-error definition
 
@@ -372,8 +425,8 @@ Defined once in `evaluation/metrics.py` and used everywhere:
 
 ## Open decisions
 
-1. **Scenario diversity:** still needed: a resting object behind a moving screen, a cup
-   that leaves a screen with its ball, several balls, varied cup counts, camera and lighting.
+1. **Scenario diversity:** still needed: several balls, varied cup counts, decoy objects, camera
+   and lighting.
 2. **Output head:** single point vs heatmap (never container-specific, see above).
 3. **Next segmenter:** which learned or pretrained segmenter follows
    `ColorSegmenter` once backgrounds get cluttered.

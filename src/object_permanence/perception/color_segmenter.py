@@ -11,7 +11,9 @@ Steps, per frame:
    the image and its border, plus darker pixels of the same hue connected to them (soft shadows).
 2. Vivid regions (strong hue against the background) are separated by hue and
    trimmed at half their peak saturation to drop the glow they cast nearby.
-3. Vivid and remaining neutral regions are split where two opposite notches in
+3. Remaining neutral regions are separated by lightness where it differs strongly
+   (e.g. a grey cup behind a black screen), but not for mere shading.
+4. Vivid and neutral regions are split where two opposite notches in
    the outline suggest that one convex object overlaps another.
 
 Known limitations: the shaded side of an object whose shade matches the
@@ -51,6 +53,7 @@ class ColorSegmenterConfig:
     glow_width: float = 3.0
     min_vivid_area: float = 6.0
     min_neutral_area: float = 40.0
+    lightness_step: float = 20.0
     notch_depth: float = 3.5
     max_cut_ratio: float = 0.6
     min_split_area: float = 80.0
@@ -104,7 +107,9 @@ class ColorSegmenter(Segmenter):
 
         neutral = (foreground & ~vivid & ~near_vivid).astype(np.uint8)
         neutral = cv2.morphologyEx(neutral, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        regions += _components(neutral, 4, cfg.min_neutral_area * scale**2)
+        min_neutral = cfg.min_neutral_area * scale**2
+        for blob in _components(neutral, 4, min_neutral):
+            regions += _split_by_lightness(blob, lab[..., 0], cfg.lightness_step, min_neutral)
 
         labels = np.zeros(frame.shape[:2], np.int32)
         count = 0
@@ -184,6 +189,26 @@ def _split_by_hue(
         parts += _components(similar, 8, min_area)
         remaining &= ~similar
     return parts
+
+
+def _split_by_lightness(
+    region: np.ndarray, lightness: np.ndarray, step: float, min_area: float
+) -> list[np.ndarray]:
+    """Separate touching objects of similar hue but very different lightness.
+
+    Splits at Otsu's threshold if the two sides differ by at least ``step`` on
+    average and both contain a part of ``min_area``; otherwise returns the region whole.
+    """
+    levels = (np.clip(lightness, 0, 100) * 2.55).astype(np.uint8)
+    threshold, _ = cv2.threshold(levels[region], 0, 255, cv2.THRESH_OTSU)
+    dark = region & (levels <= threshold)
+    light = region & ~dark
+    if not dark.any() or not light.any():
+        return [region]
+    if lightness[light].mean() - lightness[dark].mean() < step:
+        return [region]
+    parts = [_components(side, 4, min_area) for side in (dark, light)]
+    return parts[0] + parts[1] if parts[0] and parts[1] else [region]
 
 
 def _split_at_notches(

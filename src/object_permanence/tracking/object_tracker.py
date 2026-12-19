@@ -9,8 +9,12 @@ colour and size. Two kinds of misleading segments are handled explicitly:
 
 * **Merged:** several same-coloured tracks fall into one segment (cups crossing).
   Its centroid belongs to none of them, so each coasts on its own velocity.
-* **Wrong size:** a segment much smaller or larger than the track (partly
-  covered, or cut in the wrong place) has a biased centroid; the track coasts.
+* **Partly covered:** a segment that touches another one and is smaller than the
+  track's remembered outline has a biased centroid. The outline is fitted to the
+  visible part instead (see :meth:`ObjectTracker._fit`), and is not updated.
+  If no fit explains it, the track moves as the visible part does, as long as
+  that part keeps its size.
+* **Wrong size** otherwise (e.g. cut in the wrong place): the track coasts.
 
 Coasting is limited to ``max_coast_frames``.
 """
@@ -46,6 +50,8 @@ class TrackerConfig:
     max_size_ratio: float = 1.4
     min_merge_partner: float = 0.15
     merge_growth: float = 1.15
+    max_fit_error: float = 0.35
+    cover_gap: float = 0.011
     max_coast_frames: int = 12
     velocity_smoothing: float = 0.5
     confirm_frames: int = 3
@@ -59,6 +65,10 @@ class TrackerConfig:
             raise ValueError("need 0 < min_size_ratio <= 1 <= max_size_ratio")
         if not (0 < self.min_merge_partner < 1 <= self.merge_growth):
             raise ValueError("need 0 < min_merge_partner < 1 <= merge_growth")
+        if not 0 <= self.max_fit_error < 1:
+            raise ValueError("max_fit_error must be in [0, 1)")
+        if not self.cover_gap >= 0:
+            raise ValueError("cover_gap must be >= 0")
         if not 0 < self.velocity_smoothing <= 1:
             raise ValueError("velocity_smoothing must be in (0, 1]")
         if self.max_coast_frames < 0 or self.confirm_frames < 1:
@@ -97,6 +107,7 @@ class _Motion:
 
     velocity: np.ndarray
     area: float
+    outline: Segment  # last view with nothing in front
     coasted: int = 0
     hits: int = 1
     segment: Segment | None = None
@@ -120,7 +131,10 @@ class ObjectTracker:
         self._motion: dict[int, _Motion] = {}
         self._frame: int | None = None
         self._scale = np.ones(2)
-        self._appearance: dict[int, np.ndarray] = {}  # per segment_id, current frame
+        # Per segment_id, current frame:
+        self._appearance: dict[int, np.ndarray] = {}
+        self._covered_by: dict[int, np.ndarray] = {}
+        self._fits: dict[tuple[int, int], Point | None] = {}
 
     def start(self, segments: Sequence[Segment], target: Segment | None, frame_index: int) -> None:
         """Create one track per segment of the first frame; ``target`` is one of them."""
@@ -147,8 +161,9 @@ class ObjectTracker:
 
         ids = list(self.memory.track_ids)
         predicted = {i: np.array(self.memory.get(i).position) + self._motion[i].velocity for i in ids}
-        cost = np.array([[self._cost(i, predicted[i], s) for s in segments] for i in ids])
-        pairs = assign(cost.reshape(len(ids), len(segments)))
+        cost = np.array([self._costs(i, predicted[i], segments) for i in ids])
+        cost = cost.reshape(len(ids), len(segments))
+        pairs = assign(cost)
         matched = {ids[row]: segments[column] for row, column in pairs}
         claimed = {id(s) for s in matched.values()}
         free = [s for s in segments if id(s) not in claimed]
@@ -186,9 +201,23 @@ class ObjectTracker:
         """Per-frame quantities: segment colours, and the factor from normalized
         offsets to fractions of the image diagonal."""
         self._appearance = {s.segment_id: self._weighted_lab(s) for s in segments}
+        self._covered_by, self._fits = {}, {}
         if segments:
             h, w = segments[0].mask.shape
             self._scale = np.array([w, h]) / math.hypot(w, h)
+            reach = 2 * round(self.config.cover_gap * math.hypot(w, h)) + 1
+            reach_kernel = np.ones((reach, reach), np.uint8)
+        for segment in segments:
+            # Pixels that may hide part of this segment: the other segments, widened to
+            # bridge the thin gap that segmentation leaves between touching objects.
+            others = np.zeros(segment.mask.shape, np.uint8)
+            for other in segments:
+                if other is not segment:
+                    others |= other.mask
+            others = (cv2.dilate(others, reach_kernel) > 0) & ~segment.mask
+            around = cv2.dilate(segment.mask.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            if (others & around).any():
+                self._covered_by[segment.segment_id] = others
 
     def _distance(self, a: np.ndarray | Point, b: np.ndarray | Point) -> float:
         return float(np.linalg.norm((np.asarray(a) - np.asarray(b)) * self._scale))
@@ -204,14 +233,73 @@ class ObjectTracker:
         embedding = self.memory.get(track_id).embedding
         return float(np.linalg.norm(embedding - self._appearance[segment.segment_id]))
 
+    def _costs(self, track_id: int, predicted: np.ndarray, segments: Sequence[Segment]) -> list[float]:
+        """Cost of every segment for one track; ``inf`` if it is out of the question."""
+        costs = [self._cost(track_id, predicted, s) for s in segments]
+        # A speck beside an object can be "explained" as an almost fully hidden copy of it.
+        # It must lose to the object itself, but a lone sliver costs nothing extra. Larger
+        # things of similar colour (a screen) are no alternative.
+        limit = self.config.max_size_ratio * self._motion[track_id].area
+        possible = [s.area for s, c in zip(segments, costs, strict=True) if c < math.inf and s.area <= limit]
+        for k, segment in enumerate(segments):
+            if costs[k] < math.inf and self._fit(track_id, segment, predicted):
+                costs[k] += self.config.size_weight * math.log(max(possible) / segment.area)
+        return costs
+
     def _cost(self, track_id: int, predicted: np.ndarray, segment: Segment) -> float:
         cfg = self.config
-        distance = self._distance(predicted, segment.centroid) / cfg.max_jump
         color = self._color_distance(track_id, segment) / cfg.max_color_distance
-        if distance > 1 or color > 1:
+        if color > 1:
             return math.inf
-        size = abs(math.log(segment.area / self._motion[track_id].area))
+        fitted = self._fit(track_id, segment, predicted)
+        distance = self._distance(predicted, fitted or segment.centroid) / cfg.max_jump
+        if distance > 1:
+            return math.inf
+        size = 0.0 if fitted else abs(math.log(segment.area / self._motion[track_id].area))
         return distance + color + cfg.size_weight * size
+
+    def _fit(self, track_id: int, segment: Segment, predicted: np.ndarray) -> Point | None:
+        """Where the whole object is, if ``segment`` shows only part of it.
+
+        Shifts the track's remembered outline within ``max_jump`` of the prediction. A
+        good shift covers the segment, and wherever the outline shows no segment, another
+        segment is in front to explain why. Outline pixels on plain background, and
+        segment pixels outside the outline, count as errors. Among equally good shifts
+        the one nearest to the prediction wins. ``None`` if nothing is in front, the
+        segment is not smaller than the outline, or no shift explains it
+        (``max_fit_error``).
+        """
+        key = (track_id, segment.segment_id)
+        if key not in self._fits:
+            self._fits[key] = self._compute_fit(self._motion[track_id].outline, segment, predicted)
+        return self._fits[key]
+
+    def _compute_fit(self, outline: Segment, segment: Segment, predicted: np.ndarray) -> Point | None:
+        others = self._covered_by.get(segment.segment_id)
+        if others is None or segment.area >= outline.area:
+            return None
+        h, w = segment.mask.shape
+        x0, y0, x1, y1 = _pixel_box(outline)
+        shape = outline.mask[y0:y1, x0:x1].astype(np.float32)
+        sx0, sy0, sx1, sy1 = _pixel_box(segment)
+        # Every shift that overlaps the segment: its box, widened by the outline's size.
+        pad_y, pad_x = shape.shape
+        rows = slice(sy0, sy1 + 2 * pad_y)
+        cols = slice(sx0, sx1 + 2 * pad_x)
+        # +1 = background contradicts the outline, -1 = segment supports it, 0 = unknown.
+        evidence = np.where(segment.mask, -1.0, np.where(others, 0.0, 1.0)).astype(np.float32)
+        evidence = np.pad(evidence, ((pad_y, pad_y), (pad_x, pad_x)))[rows, cols]
+        errors = cv2.matchTemplate(evidence, shape, cv2.TM_CCORR) + segment.mask.sum()
+
+        offset = np.array([outline.centroid[0] * w - x0, outline.centroid[1] * h - y0])
+        centre_x = np.arange(errors.shape[1]) + sx0 - pad_x + offset[0]
+        centre_y = np.arange(errors.shape[0]) + sy0 - pad_y + offset[1]
+        away = np.hypot(centre_x[None, :] - predicted[0] * w, centre_y[:, None] - predicted[1] * h)
+        total = np.where(away <= self.config.max_jump * math.hypot(w, h), errors + away, np.inf)
+        row, col = np.unravel_index(int(np.argmin(total)), errors.shape)
+        if not np.isfinite(total[row, col]) or errors[row, col] > self.config.max_fit_error * segment.mask.sum():
+            return None
+        return float(centre_x[col] / w), float(centre_y[row] / h)
 
     def _refind_target(self, matched: dict[int, Segment], free: list[Segment]) -> None:
         target = self.target_id
@@ -284,7 +372,7 @@ class ObjectTracker:
     # -- updates ------------------------------------------------------- #
     def _create(self, segment: Segment, frame_index: int) -> int:
         track_id = self.memory.create(frame_index, segment.centroid, embedding=self._appearance[segment.segment_id])
-        self._motion[track_id] = _Motion(np.zeros(2), segment.area, segment=segment)
+        self._motion[track_id] = _Motion(np.zeros(2), segment.area, segment, segment=segment)
         return track_id
 
     def _coast(self, i: int, segment: Segment, predicted: np.ndarray, frame_index: int) -> None:
@@ -297,21 +385,35 @@ class ObjectTracker:
         motion.hits += 1
         ratio = segment.area / motion.area
         refound = not slot.is_observed
-        if not refound and not cfg.min_size_ratio <= ratio <= cfg.max_size_ratio:
+        fitted = self._fit(i, segment, predicted)
+        position = fitted or segment.centroid
+        covered = segment.segment_id in self._covered_by and segment.area < motion.area
+        if not refound and not fitted and not cfg.min_size_ratio <= ratio <= cfg.max_size_ratio:
+            before = motion.segment
+            if covered and before is not None and 0.9 <= segment.area / before.area <= 1.1:
+                # Still the same part in view: the object moves as that part does.
+                step = np.array(segment.centroid) - np.array(before.centroid)
+                motion.velocity += cfg.velocity_smoothing * (step - motion.velocity)
+                motion.segment = segment
+                x, y = np.array(slot.position) + step
+                self.memory.observe(i, frame_index, (float(x), float(y)))
+                return
             if motion.coasted < cfg.max_coast_frames:
                 self._coast(i, segment, predicted, frame_index)
                 return
-            motion.area = segment.area  # it really did change size
+            if not covered:  # it really did change size
+                motion.area, motion.outline = segment.area, segment
         if refound:
             motion.velocity = np.zeros(2)
         elif motion.coasted == 0:
-            step = np.array(segment.centroid) - np.array(slot.position)
+            step = np.array(position) - np.array(slot.position)
             motion.velocity += cfg.velocity_smoothing * (step - motion.velocity)
-        if cfg.min_size_ratio <= ratio <= cfg.max_size_ratio:
+        if not covered and cfg.min_size_ratio <= ratio <= cfg.max_size_ratio:
             motion.area += 0.5 * (segment.area - motion.area)
+            motion.outline = segment
         motion.coasted = 0
         motion.segment = segment
-        self.memory.observe(i, frame_index, segment.centroid)
+        self.memory.observe(i, frame_index, position)
 
     def _lose(self, i: int, frame_index: int) -> None:
         motion = self._motion[i]
@@ -326,3 +428,9 @@ class ObjectTracker:
         self.memory.remove(i)
         del self._motion[i]
 
+
+def _pixel_box(segment: Segment) -> tuple[int, int, int, int]:
+    """Bounding box of a segment in pixels: x0, y0, x1, y1 (end-exclusive)."""
+    h, w = segment.mask.shape
+    x0, y0, x1, y1 = segment.bbox
+    return round(x0 * w), round(y0 * h), round(x1 * w), round(y1 * h)

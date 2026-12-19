@@ -1,13 +1,13 @@
-# Simulation config: a cup carries the ball behind a low screen, then leaves without it.
+# Simulation config: a cup carries the ball behind a low screen, then comes out with or without it.
 # Values are initial development settings, not tuned choices.
 backend: blender
 scenario: cup_screen
 seed: 0                 # base seed; per-sequence seeds are derived from it
 num_sequences: 5
-dataset_name: cup_screen_v0
-frames_root: data/raw/cup_screen_v0
-annotations_root: data/annotations/cup_screen_v0
-masks_root: data/annotations/cup_screen_v0/masks
+dataset_name: cup_screen_v1
+frames_root: data/raw/cup_screen_v1
+annotations_root: data/annotations/cup_screen_v1
+masks_root: data/annotations/cup_screen_v1/masks
 
 workers: 4                  # Blender processes at once; does not affect the data
 
@@ -23,17 +23,20 @@ sequence:
   # num_frames is determined by the sampled timeline (see scene below).
 
 scene:
+  # Chance that the cup stays down behind the screen and comes out with the ball.
+  # 0 = always left behind (how the cup_screen_v0 datasets were generated).
+  keep_ball_probability: 0.5
   # *_frames are inclusive integer ranges; other [lo, hi] are real-valued ranges in
   # metres. All are sampled per sequence. Sampling fails if the screen would not hide
-  # the ball from the lift until the reveal.
+  # the ball as long as it is behind it.
   hold_frames: [8, 15]      # still frames at the start and end
   gap_frames: [3, 10]       # pause before every movement
   lower_frames: [8, 12]     # lowering, lifting and setting down the cup
   carry_frames: [20, 35]    # cup (with ball) slides behind the screen
-  leave_frames: [15, 28]    # raised, empty cup moves to one side
+  leave_frames: [15, 28]    # cup moves to one side: raised and empty, or down with the ball
   reveal_frames: [15, 25]   # screen slides away
   cup_open_x: [0.38, 0.46]  # distance from the middle where the cup starts and ends
-  hidden_x: [-0.06, 0.06]   # where the ball is left behind the screen
+  hidden_x: [-0.06, 0.06]   # where the cup stops behind the screen
   cup_y: 0.10               # larger y = farther from the camera
   lift_height: 0.20
   ball_radius: 0.035

@@ -153,3 +153,26 @@ def test_overlapping_vivid_objects_of_same_colour_are_split():
     for center in ((45, 70), (75, 70)):
         cv2.circle(frame, center, 18, (140, 100, 70), -1)
     assert len(_segment(frame)) == 2
+
+
+GREY_CUP, BLACK_BOARD = (142, 143, 147), (78, 79, 83)  # nearly neutral, so not told apart by hue
+
+
+def test_grey_object_is_separated_from_a_touching_black_one():
+    # Regression (cup_screen_v1_test): a grey cup behind a black screen became one segment.
+    frame = _scene()
+    # Flush with the board's edge: no pair of notches that would separate them anyway.
+    _box(frame, 30, 50, 50, 70, GREY_CUP)
+    _box(frame, 30, 62, 100, 95, BLACK_BOARD)
+    segments = _segment(frame)
+    assert len(segments) == 2
+    cup = select_segment_at(segments, (40 / 128, 55 / 128))
+    assert _iou(cup.mask, _truth(frame.shape, 30, 50, 50, 62)) > 0.8
+    assert len(_segment(frame, lightness_step=100.0)) == 1  # what used to happen
+
+
+def test_shading_does_not_split_an_object():
+    frame = _scene()
+    for x in range(50, 75):  # lightness falls smoothly by about 25 units across the object
+        _box(frame, x, 50, x + 1, 80, (128 - 2 * (x - 50),) * 2 + (132 - 2 * (x - 50),))
+    assert len(_segment(frame)) == 1

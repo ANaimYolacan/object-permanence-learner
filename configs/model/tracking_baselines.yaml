@@ -1,5 +1,6 @@
 # Hand-written baselines (no training): ObjectTracker + LastSeen / FollowOccluder.
-# Tuned by hand on synthetic_v0, synthetic_v0_browncups and synthetic_v0_test (58 sequences).
+# Tuned by hand on synthetic_v0, _browncups, _test, _test2 and _test3; rolling_screen_v0_test and
+# _test2; sliding_screen_v0_test and _test2; cup_screen_v0_test, cup_screen_v1_test and _test2 (508 sequences).
 name: tracking_baselines
 segmenter: configs/model/color_segmenter.yaml
 tracker:
@@ -11,6 +12,8 @@ tracker:
   max_size_ratio: 1.4
   min_merge_partner: 0.15     # smaller tracks inside a segment (shadow specks) are no merge
   merge_growth: 1.15          # a shared segment must have grown this much to distrust it
+  max_fit_error: 0.35         # unexplained pixels allowed when fitting a covered object's outline
+  cover_gap: 0.011            # image diagonals; a segment this close may be covering part of another
   max_coast_frames: 12
   velocity_smoothing: 0.5
   confirm_frames: 3

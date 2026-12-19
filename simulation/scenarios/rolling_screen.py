@@ -14,7 +14,7 @@ import math
 from typing import Any
 
 from simulation.interface import SceneSpec
-from simulation.scenarios.base_scenario import Scenario, Vec3, float_range
+from simulation.scenarios.base_scenario import Sampler, Scenario, Vec3
 from simulation.scenarios.screens import ball_coverage, ball_entity, screen_entity
 
 
@@ -25,18 +25,12 @@ class RollingScreenScenario(Scenario):
 
     def sample_spec(self, sequence_id: str, seed: int) -> SceneSpec:
         scene, seq = self.config["scene"], self.config["sequence"]
-        rng = self.rng(seed)
+        draw = Sampler(self.rng(seed), scene)
 
-        def draw(key: str) -> float:
-            return float(rng.uniform(*float_range(scene, key)))
-
-        def pick(key: str) -> list[float]:
-            return [float(c) for c in scene[key][int(rng.integers(0, len(scene[key])))]]
-
-        direction = 1.0 if rng.integers(0, 2) else -1.0
-        start = [-direction * draw("ball_start_x"), draw("ball_y")]
-        end = [direction * draw("ball_start_x"), draw("ball_y")]
-        speed = draw("ball_speed") / float(seq["fps"])  # metres per frame
+        direction = draw.side()
+        start = [-direction * draw.real("ball_start_x"), draw.real("ball_y")]
+        end = [direction * draw.real("ball_start_x"), draw.real("ball_y")]
+        speed = draw.real("ball_speed") / float(seq["fps"])  # metres per frame
         if speed <= 0:
             raise ValueError("scene.ball_speed must be positive")
         distance = math.hypot(end[0] - start[0], end[1] - start[1])
@@ -58,17 +52,17 @@ class RollingScreenScenario(Scenario):
                 "ball": {
                     "id": "ball",
                     "radius": float(scene["ball_radius"]),
-                    "color_rgb": pick("ball_colors"),
+                    "color_rgb": draw.choice("ball_colors"),
                     "start_xy": start,
                     "velocity_xy": velocity,  # metres per frame
                 },
                 "screen": {
                     "id": "screen",
-                    "color_rgb": pick("screen_colors"),
-                    "xy": [draw("screen_x"), float(scene["screen_y"])],
+                    "color_rgb": draw.choice("screen_colors"),
+                    "xy": [draw.real("screen_x"), float(scene["screen_y"])],
                     "geometry": {
-                        "width": draw("screen_width"),
-                        "height": draw("screen_height"),
+                        "width": draw.real("screen_width"),
+                        "height": draw.real("screen_height"),
                         "thickness": float(scene["screen_thickness"]),
                     },
                 },

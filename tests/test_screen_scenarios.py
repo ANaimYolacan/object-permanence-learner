@@ -17,19 +17,35 @@ from simulation.interface import SceneSpec
 from simulation.scenarios import SCENARIOS
 from simulation.scenarios.screens import ball_coverage, covered_fraction
 
-NAMES = ("rolling_screen", "cup_screen")
+# Cases: scenario + overrides. The two outcomes of cup_screen are tested separately.
+CASES = {
+    "rolling_screen": ("rolling_screen", {}),
+    "sliding_screen": ("sliding_screen", {}),
+    "cup_screen": ("cup_screen", {"keep_ball_probability": 0}),
+    "cup_screen_keep": ("cup_screen", {"keep_ball_probability": 1}),
+}
+NAMES = tuple(CASES)
 SEEDS = [derive_seed(0, "screen-test", i) for i in range(30)]
 UPRIGHT = (1.0, 0.0, 0.0, 0.0)
 
 
-def _scenario(name, **scene):
-    config = load_config(f"configs/simulation/{name}.yaml", {"scene": scene})
+def _scenario(case, **scene):
+    name, defaults = CASES[case]
+    config = load_config(f"configs/simulation/{name}.yaml", {"scene": {**defaults, **scene}})
     return SCENARIOS[name](config)
 
 
 @pytest.fixture(scope="module")
 def specs():
     return {n: [_scenario(n).sample_spec(f"seq_{i}", s) for i, s in enumerate(SEEDS)] for n in NAMES}
+
+
+def _paths(spec):
+    return SCENARIOS[spec.parameters["scenario"]].trajectories(spec)
+
+
+def _entities(spec):
+    return SCENARIOS[spec.parameters["scenario"]].entities(spec)
 
 
 def _events(spec):
@@ -41,12 +57,12 @@ def test_specs_are_deterministic_serializable_and_complete(specs, name):
     for seed, spec in zip(SEEDS, specs[name], strict=True):
         assert _scenario(name).sample_spec(spec.sequence_id, seed) == spec
         assert SceneSpec.from_dict(json.loads(json.dumps(spec.to_dict()))) == spec
-        entities = SCENARIOS[name].entities(spec)
+        entities = _entities(spec)
         kinds = [e["kind"] for e in entities]
         assert kinds.count("object") == spec.num_objects
         assert kinds.count("container") == spec.num_containers
         assert kinds.count("screen") == spec.num_screens == 1
-        paths = SCENARIOS[name].trajectories(spec)
+        paths = _paths(spec)
         assert set(paths) == {e["id"] for e in entities}
         assert all(len(p) == spec.num_frames for p in paths.values())
 
@@ -105,11 +121,12 @@ def test_containment_ends_when_the_cup_is_lifted_behind_the_screen(specs):
         assert held[0] is None and set(held[events["lift"]["end"] :]) == {None}
 
 
-def test_moving_entities_never_touch_the_screen(specs):
+def test_nothing_ever_touches_the_screen(specs):
     for name in NAMES:
         for spec in specs[name]:
-            paths, screen = SCENARIOS[name].trajectories(spec), spec.parameters["screen"]
-            back = screen["xy"][1] + screen["geometry"]["thickness"] / 2
+            paths, screen = _paths(spec), spec.parameters["screen"]
+            (screen_y,) = {y for _, y, _ in paths["screen"]}
+            back = screen_y + screen["geometry"]["thickness"] / 2
             assert min(y for _, y, _ in paths["ball"]) - spec.parameters["ball"]["radius"] > back
             if "cup_0" in paths:
                 radius = spec.parameters["cup"]["geometry"]["bottom_radius"]
@@ -119,7 +136,7 @@ def test_moving_entities_never_touch_the_screen(specs):
 def test_colors_are_disjoint(specs):
     for name in NAMES:
         for spec in specs[name]:
-            colors = [tuple(e["color_rgb"]) for e in SCENARIOS[name].entities(spec)]
+            colors = [tuple(e["color_rgb"]) for e in _entities(spec)]
             assert len(set(colors)) == len(colors)
 
 
@@ -130,6 +147,9 @@ def test_colors_are_disjoint(specs):
         ("rolling_screen", {"ball_start_x": [0.10, 0.10]}),  # starts behind the screen
         ("cup_screen", {"screen_height": [0.08, 0.08]}),  # ball in view once the cup is lifted
         ("cup_screen", {"screen_travel": 0.05}),  # never revealed
+        ("cup_screen_keep", {"screen_width": [0.05, 0.05]}),  # cup never really behind it
+        ("sliding_screen", {"screen_open_x": [0.2, 0.2], "ball_x": [0.2, 0.2], "screen_width": [0.4, 0.4]}),
+        ("sliding_screen", {"screen_offset": [0.3, 0.3]}),  # stops beside the ball
     ],
 )
 def test_configs_that_break_the_premise_are_rejected(name, scene):
@@ -144,6 +164,59 @@ def test_covered_fraction():
     assert covered_fraction(camera, screen, size, (0.0, -0.1, 0.03), 0.03) == 0  # in front of it
     assert covered_fraction(camera, screen, size, (0.5, 0.1, 0.03), 0.03) == 0  # beside it
     assert 0 < covered_fraction(camera, screen, size, (0.22, 0.1, 0.03), 0.03) < 1
+
+
+def test_outcome_probability_and_backward_compatibility(specs):
+    mixed = [_scenario("cup_screen", keep_ball_probability=0.5).sample_spec("s", s) for s in SEEDS]
+    assert 5 < sum(s.parameters["keeps_ball"] for s in mixed) < 25
+    assert all(s.parameters["keeps_ball"] for s in specs["cup_screen_keep"])
+    # Configs from before the option existed still give the same sequences.
+    config = load_config("configs/simulation/cup_screen.yaml")
+    del config["scene"]["keep_ball_probability"]
+    assert SCENARIOS["cup_screen"](config).sample_spec("seq_0", SEEDS[0]) == specs["cup_screen"][0]
+    with pytest.raises(ValueError, match="keep_ball_probability"):
+        _scenario("cup_screen", keep_ball_probability=1.5).sample_spec("s", 1)
+
+
+def test_kept_ball_moves_with_the_cup_and_is_held_until_shown(specs):
+    for spec in specs["cup_screen_keep"]:
+        paths, events = _paths(spec), _events(spec)
+        assert "lift" not in events and "set_down" not in events
+        cups = [e for e in _entities(spec) if e["kind"] == "container"]
+        rest = cups[0]["geometry"]["height"] / 2
+        for ball, cup in zip(paths["ball"], paths["cup_0"], strict=True):
+            assert ball[:2] == cup[:2]
+        for t in range(events["lower"]["end"], events["show"]["start"] + 1):
+            cup = paths["cup_0"][t]
+            assert cup[2] == pytest.approx(rest)
+            assert find_container(paths["ball"][t], cups, {"cup_0": {"world": cup, "quat": UPRIGHT}})
+        assert paths["cup_0"][-1][2] == pytest.approx(rest + spec.parameters["lift_height"])
+
+
+def test_both_outcomes_look_the_same_until_the_cup_is_behind_the_screen(specs):
+    # Same seed, other outcome: nothing before the decision may give it away.
+    for left, kept in zip(specs["cup_screen"], specs["cup_screen_keep"], strict=True):
+        for spec in (left, kept):
+            assert [e["type"] for e in spec.parameters["events"]][:2] == ["lower", "carry"]
+            carried = ball_coverage(spec.parameters, _paths(spec))[_events(spec)["carry"]["end"]]
+            assert carried == 1
+        for key in ("ball", "cup", "screen"):
+            assert left.parameters[key] == kept.parameters[key]
+
+
+def test_sliding_screen_passes_a_ball_that_never_moves(specs):
+    directions = set()
+    for spec in specs["sliding_screen"]:
+        paths, events, screen = _paths(spec), _events(spec), spec.parameters["screen"]
+        assert len(set(paths["ball"])) == 1
+        xs = [x for x, _, _ in paths["screen"]]
+        assert xs[0] == pytest.approx(screen["start_x"]) and xs[-1] == pytest.approx(screen["final_x"])
+        cover = ball_coverage(spec.parameters, paths)
+        assert cover[0] == cover[-1] == 0
+        paused = slice(events["cover"]["end"], events["uncover"]["start"] + 1)
+        assert set(cover[paused]) == {1.0} and max(xs[paused]) - min(xs[paused]) < 1e-12
+        directions.add((xs[0] > 0, xs[-1] > 0))
+    assert len(directions) == 4  # from either side, on or back
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -179,19 +252,23 @@ def test_annotation_declares_the_screen_as_screen(specs, name, tmp_path):
 def test_blender_agrees_with_the_line_of_sight_check(name, tmp_path):
     """Rendered occlusion (the ground truth) must match what the sampler promised."""
     overrides = {"sequence": {"image_width": 64, "image_height": 64}, "render": {"samples": 1}}
+    scenario, outcome = CASES[name]
     if name == "rolling_screen":
         overrides["scene"] = {"ball_speed": [1.5, 1.5]}
+    elif name == "sliding_screen":
+        overrides["scene"] = {f"{k}_frames": [4, 4] for k in ("hold", "slide", "pause")}
     else:
         overrides["scene"] = {f"{k}_frames": [2, 2] for k in ("hold", "gap")} | {
             f"{k}_frames": [4, 4] for k in ("lower", "carry", "leave", "reveal")
         }
-    config = load_config(f"configs/simulation/{name}.yaml", overrides)
-    spec = SCENARIOS[name](config).sample_spec("seq_tiny", 3)
+    overrides["scene"].update(outcome)
+    config = load_config(f"configs/simulation/{scenario}.yaml", overrides)
+    spec = SCENARIOS[scenario](config).sample_spec("seq_tiny", 3)
     annotation = BlenderBackend.from_config(config).generate(spec, tmp_path / "f", tmp_path / "m")
     balls = [f.objects[0] for f in annotation.frames]
     assert balls[0].occlusion is balls[-1].occlusion is OcclusionStatus.VISIBLE
     for ball, cover in zip(
-        balls, ball_coverage(spec.parameters, SCENARIOS[name].trajectories(spec)), strict=True
+        balls, ball_coverage(spec.parameters, _paths(spec)), strict=True
     ):
         if cover == 1:
             assert ball.occlusion is OcclusionStatus.FULLY_OCCLUDED

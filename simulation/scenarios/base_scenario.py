@@ -42,6 +42,33 @@ def smoothstep(u: float) -> float:
     return u * u * (3.0 - 2.0 * u)
 
 
+class Sampler:
+    """Draws values from the ranges and lists in a ``scene`` config section.
+
+    Values depend on the order of the calls, so reordering them changes which
+    sequence a seed stands for.
+    """
+
+    def __init__(self, rng: np.random.Generator, scene: Mapping[str, Any]) -> None:
+        self._rng, self._scene = rng, scene
+
+    def real(self, key: str) -> float:
+        return float(self._rng.uniform(*float_range(self._scene, key)))
+
+    def integer(self, key: str) -> int:
+        lo, hi = int_range(self._scene, key)
+        return int(self._rng.integers(lo, hi + 1))
+
+    def choice(self, key: str) -> list[float]:
+        """One entry (e.g. a colour) of the list ``scene.<key>``."""
+        options = self._scene[key]
+        return [float(v) for v in options[int(self._rng.integers(0, len(options)))]]
+
+    def side(self) -> float:
+        """-1 or +1."""
+        return 1.0 if self._rng.integers(0, 2) else -1.0
+
+
 class Scenario(ABC):
     """Samples :class:`SceneSpec` instances from a simulation config."""
 

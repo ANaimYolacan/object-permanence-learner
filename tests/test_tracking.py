@@ -155,6 +155,73 @@ def test_tracks_survive_a_blob_that_none_of_them_claims():
             assert _x(tracks[i]) == pytest.approx(start + velocity * t, abs=2.5), (start, t)
 
 
+SCREEN = (40, 60, 150)
+
+
+def _behind_screen(cup, screen=(50, 56, 40, 16, SCREEN)):
+    """Segments with ``cup`` partly hidden by ``screen`` (drawn last, so in front)."""
+    return [cup, screen]
+
+
+def _there_and_out_again():
+    """A cup slides behind a low screen until only its top shows, rests there for
+    longer than the coasting limit, and comes out on the other side."""
+    xs = [15] * 3 + list(range(17, 51, 2)) + [50] * 20 + list(range(52, 86, 2)) + [85] * 3
+    return [_behind_screen(_cup(x, 52)) for x in xs], xs
+
+
+def test_cup_is_tracked_while_a_screen_hides_most_of_it():
+    # Regression (cup_screen_v1_test): the remembered size shrank along with the visible
+    # part, so the cup was lost or misplaced behind the screen and when it came out.
+    scenes, xs = _there_and_out_again()
+    history = _track(scenes)
+    cup = next(i for i, track in history[0].items() if _x(track) < 20)
+    for t, (tracks, x) in enumerate(zip(history, xs, strict=True)):
+        assert set(tracks) == set(history[0]), t
+        assert tracks[cup].observed
+        position = np.array(tracks[cup].position) * SIZE
+        assert position == pytest.approx([x, 52], abs=1.0), t
+
+
+def test_visible_sliver_stays_with_the_hidden_cup():
+    # Regression (cup_screen_v1_test, seq_000038): a large screen of similar colour made the
+    # cup's small visible part look like a poor match, so another track took it over.
+    grey, black = (142, 143, 147), (100, 101, 105)
+    cup, fragment = (50, 40, 12, 16, grey), (50, 28, 12, 5, grey)
+    screen = lambda y: (50, y, 80, 20, black)  # noqa: E731
+    covering = [[cup, fragment, screen(y)] for y in (60, 60, 60, 56, 52)]
+    history = _track(covering + [[cup, screen(48)]] * 6)
+    track = next(i for i, state in history[0].items() if 0.35 < state.position[1] < 0.45)
+    for t, tracks in enumerate(history):
+        assert tracks[track].observed, t
+        assert np.array(tracks[track].position) * SIZE == pytest.approx([50, 40], abs=1), t
+
+
+def test_speck_beside_a_cup_does_not_steal_its_track():
+    # Regression (synthetic_v0_test3, seq_000012): a 6-pixel shadow speck touching a cup was
+    # taken for the cup, almost fully hidden behind itself. The cup's track followed the speck.
+    ys = [40, 40, 40, 42, 44, 46, 47, 47, 47, 47]
+    scenes = [[_cup(50, y)] for y in ys]
+    # The cup brakes (predicted 48, seen at 47) just as the speck shows up below it.
+    scenes[6] = [(53, 55, 4, 2, CUP), _cup(50, 47)]
+    history = _track(scenes)
+    for t, (tracks, y) in enumerate(zip(history, ys, strict=True)):
+        assert list(tracks) == list(history[0]), t
+        assert np.array(tracks[0].position) * SIZE == pytest.approx([50, y], abs=1.5), t
+
+
+def test_covered_part_that_fits_no_outline_is_followed_by_its_own_motion():
+    # A pale cup whose body blends into the table: only its top is segmented, so no
+    # position of the full outline explains the picture. The top still moves as the cup does.
+    screen = (50, 70, 60, 16, SCREEN)
+    xs = [40] * 8 + list(range(41, 61))
+    scenes = [[_cup(40, 52), screen]] * 3 + [[(x, 46, 12, 4, CUP), (x + 3, 56, 6, 12, SCREEN), screen] for x in xs]
+    history = _track(scenes)
+    cup = next(i for i, track in history[0].items() if track.position[1] < 0.6)
+    for tracks, x in zip(history[3:], xs, strict=True):  # centre of the whole cup, not of its top
+        assert np.array(tracks[cup].position) * SIZE == pytest.approx([x, 52], abs=1.5)
+
+
 def test_real_size_change_is_accepted_after_the_coasting_limit():
     history = _track([[_cup(50)]] * 3 + [[(53, 50, 6, 16, CUP)]] * 6, max_coast_frames=3)
     assert _x(history[-1][0]) == pytest.approx(53, abs=0.6)
