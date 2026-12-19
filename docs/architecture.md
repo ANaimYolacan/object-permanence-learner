@@ -3,7 +3,7 @@
 Status: the data foundation and the first synthetic data pipeline exist and are
 tested: the schema (with instance masks), datasets, the segmentation interface,
 the memory structure, metrics, and four Blender-rendered scenarios. A
-classical segmenter, a tracker and two hand-written baselines exist. No
+classical segmenter, a tracker and three hand-written baselines exist. No
 learned model or training loop exists yet. Nothing here demonstrates object permanence.
 
 ## Planned model design (decided)
@@ -190,8 +190,9 @@ scripts process sequences in parallel (`--workers`); results do not depend on it
   size. If an object is partly covered, its remembered outline is fitted to the visible
   part, so its position is that of the whole object, not of the visible part. A lost target may be re-found anywhere by colour, including by taking over a
   track that was created after it was lost.
-* `state_estimation/position_estimator.py`: the baselines `LastSeen` and
-  `FollowOccluder`, and `estimate_sequence`, which runs them causally. They share
+* `state_estimation/position_estimator.py`: the baselines `LastSeen`,
+  `FollowOccluder` and `KeepRolling` (continues at the velocity measured while the object was
+  last in full view), and `estimate_sequence`, which runs them causally. They share
   everything except their assumption about hidden objects.
 * The identity manager, memory manager and models are stubs.
 
@@ -298,6 +299,25 @@ each (`seed=6000`, GPU). "v2" is the previous version on the same videos. Hidden
 * A first attempt, scored once on `seed=5000` sets, reached 1.7 px for the kept ball but got
   `synthetic_v0_test3/seq_000012` wrong, which v2 had right (reveal 48/50, v2 49/50): a shadow speck was
   taken for a nearly hidden cup. Those sets then became tuning data, hence the new ones.
+
+**With `KeepRolling`** (same tracker, version 3). Its settings were checked on the six sets
+`rolling_screen_v0_test`, `_test2`, `_test3`, `sliding_screen_v0_test2`, `synthetic_v0_test3` and
+`cup_screen_v1_test2`; the defaults were kept. Scored once on four unseen sets of 50 sequences each
+(`seed=7000`, GPU). Hidden error in px:
+
+| Set (frames / hidden) | `LastSeen` | `FollowOccluder` | `KeepRolling` | *oracle*, same order |
+|---|---|---|---|---|
+| `rolling_screen_v0_test4` (3125 / 1102) | 38.6 | 38.6 | 1.1 | 38.3 / 38.3 / 0.8 |
+| `sliding_screen_v0_test4` (5947 / 2780) | 0.5 | 2.7 | 0.5 | 0.1 / 2.4 / 0.1 |
+| `cup_screen_v1_test4` (7582 / 5231) | 52.6 | 18.3 | 52.6 | 52.6 / 17.8 / 52.6 |
+| `synthetic_v0_test5` (6168 / 4345) | 36.7 | 1.3 | 36.7 | 36.5 / 0.6 / 36.5 |
+
+* Each rule is accurate only where its assumption holds, and none of the three is best everywhere.
+  Where the ball is at rest when it is covered, `KeepRolling` is the same as `LastSeen`.
+* `KeepRolling` encodes this simulator's rule for rolling balls (straight line, constant speed), so
+  it is an upper reference for `rolling_screen`, not evidence of object permanence. A ball that
+  slowed down, turned or bounced while hidden would break it; no scenario tests that yet.
+* Shell game, cup choice at reveal (chance 33.3%): `FollowOccluder` 50/50, the other two 25/50.
 
 **Version 2**, tuned on 58 sequences (`synthetic_v0`, `_browncups`, `_test`),
 scored once on `synthetic_v0_test2` (50 sequences, `seed=4000`, rendered on the GPU):

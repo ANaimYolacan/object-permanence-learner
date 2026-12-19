@@ -34,6 +34,7 @@ from object_permanence.perception import ColorSegmenter, ColorSegmenterConfig, s
 from object_permanence.state_estimation.position_estimator import (
     TARGET_TRACK_ID,
     FollowOccluder,
+    KeepRolling,
     LastSeen,
     estimate_sequence,
 )
@@ -81,6 +82,7 @@ def _evaluate_sequence(
     rules = {
         "last_seen": LastSeen,
         "follow_occluder": lambda: FollowOccluder(**model["follow_occluder"]),
+        "keep_rolling": lambda: KeepRolling(**model["keep_rolling"]),
     }
     sample = RenderedSequenceDataset.from_config(config, load_masks=oracle)[index]
     annotation, frames = sample.annotation, sample.observation.frames

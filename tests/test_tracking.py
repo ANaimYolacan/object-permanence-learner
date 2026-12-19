@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import itertools
 import math
 
@@ -14,6 +15,7 @@ from object_permanence.data.query import TargetQuery, target_query
 from object_permanence.perception import segments_from_label_map
 from object_permanence.state_estimation.position_estimator import (
     FollowOccluder,
+    KeepRolling,
     LastSeen,
     estimate_sequence,
 )
@@ -291,6 +293,58 @@ def test_follow_does_not_follow_something_that_only_passes_by():
     np.testing.assert_allclose(positions, np.tile([20.0, 50.0], (20, 1)), atol=0.6)
 
 
+def _rolling(xs, flicker=None):
+    """A ball at ``xs`` (pixels) passes behind a screen that spans x = 40..70.
+    At frame ``flicker`` it is missing although partly in view."""
+    screen = (55, 50, 30, 30, SCREEN)
+    return [[screen] if t == flicker else [_ball(x), screen] for t, x in enumerate(xs)]
+
+
+def test_keep_rolling_continues_at_the_last_speed_and_direction():
+    xs = list(range(20, 96, 2))
+    scenes = _rolling(xs)
+    rolling, estimate = _run(KeepRolling(), scenes)
+    still, _ = _run(LastSeen(), scenes)
+    hidden = np.array([f.objects[0].visible_probability == 0 for f in estimate.frames])
+    assert sum(hidden) >= 10
+    np.testing.assert_allclose(rolling[hidden], np.array([[x, 50] for x in xs])[hidden], atol=1.2)
+    assert np.abs(still[:, 0] - xs)[hidden].max() > 20
+
+
+def test_keep_rolling_ignores_a_flicker_while_being_covered():
+    # After the flicker only a sliver is in view; its position says little about the speed.
+    xs = list(range(21, 96, 2))
+    positions, _ = _run(KeepRolling(), _rolling(xs, flicker=xs.index(39)))
+    np.testing.assert_allclose(positions[: xs.index(69)], [[x, 50] for x in xs[: xs.index(69)]], atol=2.5)
+
+
+def test_keep_rolling_measures_the_speed_anew_after_reappearing():
+    # Rolls through, stops on the far side, and is then covered by a cup.
+    xs = list(range(20, 86, 2)) + [85] * 12
+    scenes = _rolling(xs) + [[(55, 50, 30, 30, SCREEN), _cup(85)]] * 8
+    positions, _ = _run(KeepRolling(), scenes)
+    assert positions[-1] == pytest.approx([85, 50], abs=0.6)
+
+
+def test_keep_rolling_equals_last_seen_for_a_resting_object():
+    scenes, reveal = _shell_game()
+    rolling, _ = _run(KeepRolling(), scenes)
+    still, _ = _run(LastSeen(), scenes)
+    np.testing.assert_allclose(rolling, still, atol=1e-9)
+
+
+def test_keep_rolling_stops_at_the_image_border():
+    scenes = [[_ball(x), _cup(20, 80)] for x in range(50, 90, 4)] + [[_cup(20, 80)]] * 20
+    positions, _ = _run(KeepRolling(), scenes, query_px=(50, 50))
+    assert positions[-1] == pytest.approx([100, 50], abs=1e-6)
+
+
+def test_keep_rolling_rejects_bad_settings():
+    for bad in ({"window": 1}, {"min_visible": 0.0}, {"min_speed": -1.0}):
+        with pytest.raises(ValueError):
+            KeepRolling(**bad)
+
+
 def test_target_is_reclaimed_if_first_seen_again_in_another_colour():
     # Regression: in a tinted light the ball was registered as a new track and
     # could never be matched to the target again.
@@ -311,10 +365,11 @@ def test_shadowed_target_is_recognised():
 
 def test_estimates_use_only_past_and_current_frames():
     scenes, _ = _shell_game()
-    full, _ = _run(FollowOccluder(), scenes)
-    for cut in (4, 10, 15):
-        prefix, _ = _run(FollowOccluder(), scenes[:cut])
-        np.testing.assert_array_equal(prefix, full[:cut])
+    for rule, scenes in ((FollowOccluder, scenes), (KeepRolling, _rolling(range(20, 96, 2)))):
+        full, _ = _run(rule(), scenes)
+        for cut in (4, 10, 15):
+            prefix, _ = _run(rule(), scenes[:cut])
+            np.testing.assert_array_equal(prefix, full[:cut])
 
 
 def test_query_without_a_segment_reports_the_query_position():
@@ -339,5 +394,7 @@ def test_config_file_matches_defaults_and_rejects_typos():
     assert TrackerConfig.from_mapping(model["tracker"]) == TrackerConfig()
     configured, default = FollowOccluder(**model["follow_occluder"]), FollowOccluder()
     assert (configured.rest_speed, configured.margin) == (default.rest_speed, default.margin)
+    parameters = inspect.signature(KeepRolling).parameters
+    assert model["keep_rolling"] == {name: p.default for name, p in parameters.items()}
     with pytest.raises(ValueError, match="unknown"):
         TrackerConfig.from_mapping({"max_jmup": 1})

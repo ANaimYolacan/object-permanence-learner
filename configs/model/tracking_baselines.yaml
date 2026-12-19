@@ -1,4 +1,4 @@
-# Hand-written baselines (no training): ObjectTracker + LastSeen / FollowOccluder.
+# Hand-written baselines (no training): ObjectTracker + LastSeen / FollowOccluder / KeepRolling.
 # Tuned by hand on synthetic_v0, _browncups, _test, _test2 and _test3; rolling_screen_v0_test and
 # _test2; sliding_screen_v0_test and _test2; cup_screen_v0_test, cup_screen_v1_test and _test2 (508 sequences).
 name: tracking_baselines
@@ -20,3 +20,7 @@ tracker:
 follow_occluder:
   rest_speed: 0.0015          # image diagonals per frame
   margin: 0.015               # image diagonals
+keep_rolling:
+  window: 10                  # full-view frames the velocity is measured over
+  min_visible: 0.9            # of the recent visible area; less means it is being covered
+  min_speed: 0.001            # image diagonals per frame; slower counts as at rest
